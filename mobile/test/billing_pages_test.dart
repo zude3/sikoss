@@ -8,11 +8,13 @@ import 'package:intl/date_symbol_data_local.dart';
 import 'package:sikos/data/repositories/billing_repository.dart';
 import 'package:sikos/data/services/api_service.dart';
 import 'package:sikos/domain/models/record.dart';
+import 'package:sikos/main.dart';
 import 'package:sikos/ui/billing/receipt_pdf.dart';
 import 'package:sikos/ui/billing/widgets/billing_pages.dart';
 import 'package:sikos/ui/billing/widgets/extension_page.dart';
 import 'package:sikos/ui/billing/widgets/payment_method_page.dart';
 import 'package:sikos/ui/billing/widgets/quote_page.dart';
+import 'package:sikos/ui/home/widgets/home_page.dart';
 
 BillingRepository mockBilling(MockClientHandler handler) {
   final api = ApiService(
@@ -46,6 +48,79 @@ void main() {
     final bytes = await buildReceipt(const RecordData(paidBill), 'Penyewa');
     expect(ascii.decode(bytes.take(4).toList()), '%PDF');
     expect(receiptNumber(1), 'KWT-0001');
+  });
+
+  testWidgets('pintasan dan tab Tagihan terhubung dari aplikasi', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var listsLoaded = 0;
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(const SiKosApp());
+        await tester.pumpAndSettle();
+        final fields = find.byType(TextFormField);
+        await tester.enterText(fields.at(0), 'penyewa@example.test');
+        await tester.enterText(fields.at(1), 'demo-password');
+        await tester.tap(find.text('Masuk Sekarang'));
+        await tester.pumpAndSettle();
+
+        for (final parent in [HomePage, NavigationBar]) {
+          final entry = find.descendant(
+            of: find.byType(parent),
+            matching: find.text('Tagihan'),
+          );
+          await tester.ensureVisible(entry);
+          await tester.tap(entry);
+          await tester.pumpAndSettle();
+          expect(find.text('Tagihan sewa'), findsOneWidget);
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+        }
+        expect(listsLoaded, 2);
+      },
+      () => MockClient((request) async {
+        switch (request.url.path) {
+          case '/api/auth/login':
+            return http.Response(
+              '{"token":"token","user":{"id":1,"name":"Penyewa"}}',
+              200,
+            );
+          case '/api/catalog/properties':
+            return http.Response('[]', 200);
+          case '/api/bills':
+            listsLoaded++;
+            expect(request.headers['Authorization'], 'Bearer token');
+            return http.Response(jsonEncode([paidBill]), 200);
+          default:
+            throw StateError('Endpoint tak terduga: ${request.url.path}');
+        }
+      }),
+    );
+  });
+
+  testWidgets('unggah bukti menampilkan total_due dari tagihan', (
+    tester,
+  ) async {
+    final repository = mockBilling(
+      (_) async => throw StateError('Tidak ada permintaan API'),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ProofUploadPage(
+          repository: repository,
+          bill: RecordData({
+            ...paidBill,
+            'total_due': 107000,
+            'used_payment_code': '000000123456',
+          }),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Rp107.000'), findsOneWidget);
+    expect(find.text('000000123456'), findsOneWidget);
   });
 
   testWidgets('kode pembayaran memakai hitung mundur dari server', (

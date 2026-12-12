@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../../../data/repositories/auth_repository.dart';
+import '../../../data/repositories/billing_repository.dart'; // M3
 import '../../../data/repositories/catalog_repository.dart';
 import '../../auth/widgets/login_page.dart';
+import '../../billing/widgets/billing_pages.dart'; // M3
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import 'home_page.dart';
@@ -20,6 +22,22 @@ class _SiKosShellState extends State<SiKosShell> {
 
   void _showModulePending(String module) {
     showMessage(context, '$module belum tersedia di versi dasar.');
+  }
+
+  // M3
+  void _openBilling() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Tagihan')),
+          body: BillingListPage(
+            repository: BillingRepository(widget.auth.service),
+            tenantName: widget.auth.user!.text('name'),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _logout() async {
@@ -57,7 +75,7 @@ class _SiKosShellState extends State<SiKosShell> {
       onSearch: () => _showModulePending('Pencarian kos'),
       onProperty: (_) => _showModulePending('Detail kos'),
       onBooking: () => _showModulePending('Booking'),
-      onBill: () => _showModulePending('Tagihan'),
+      onBill: _openBilling, // M3
       onComplaints: () => _showModulePending('Komplain'),
       onReviews: () => _showModulePending('Ulasan'),
       onFavorites: () => _showModulePending('Kos favorit'),
@@ -70,7 +88,7 @@ class _SiKosShellState extends State<SiKosShell> {
           case 2:
             _showModulePending('Booking');
           case 3:
-            _showModulePending('Tagihan');
+            _openBilling(); // M3
         }
       },
       destinations: const [

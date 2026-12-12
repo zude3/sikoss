@@ -40,6 +40,7 @@ class _ProofUploadPageState extends State<ProofUploadPage> {
         children: [
           Heading(
             'Unggah bukti',
+            eyebrow: 'SIMULASI PEMBAYARAN',
             subtitle:
                 'Tagihan ${billingPeriod(widget.bill.text('starts_on'))} · ${billedTotal(widget.bill)}',
           ),
@@ -59,6 +60,7 @@ class _ProofUploadPageState extends State<ProofUploadPage> {
           const Panel(
             color: tint,
             child: Text(
+              'Gunakan foto JPG, PNG, atau WebP maksimal 5 MB. '
               'Bukti dapat diganti atau dihapus saat menunggu verifikasi atau setelah ditolak.',
             ),
           ),

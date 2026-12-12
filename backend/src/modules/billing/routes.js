@@ -57,8 +57,8 @@ export function billingRoutes(db, cfg, currentDate) {
       ${extensionStatus} AS extension_status,e.catatan_keputusan AS extension_decision_note,
       (SELECT kode FROM kode_pembayaran WHERE tagihan_id=i.id AND status='terpakai'
         ORDER BY id DESC LIMIT 1) AS used_payment_code`) +
-      `LEFT JOIN perpanjangan_tagihan e ON e.id=(SELECT MAX(id) FROM perpanjangan_tagihan WHERE tagihan_id=i.id)
-      WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')`,
+      `LEFT JOIN perpanjangan_tagihan e ON e.tagihan_id=i.id
+      WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas') ORDER BY e.id DESC LIMIT 1`,
       [currentDate(), id(req.params.id), req.user.id]);
     if (!row) throw missing('Tagihan tidak ditemukan.');
     row.can_extend = Boolean(row.can_extend);
@@ -166,10 +166,10 @@ export function billingRoutes(db, cfg, currentDate) {
     sendPhoto(res, await one(db, 'SELECT mime,photo FROM bukti_pembayaran WHERE tagihan_id=?', [bill.id]));
   });
   router.put('/:id/proof', receivePhoto, async (req, res) => {
-    const attachment = photo(req.file, true, true);
     await transaction(db, async conn => {
       const bill = await billFor(conn, id(req.params.id), req.user.id, true);
       if (bill.status === 'lunas') throw conflict('Bukti tagihan lunas terkunci.');
+      const attachment = photo(req.file, true, true);
       const proof = await one(conn, 'SELECT id,attempt FROM bukti_pembayaran WHERE tagihan_id=?', [bill.id]);
       const attempt = proof ? proof.attempt + Number(bill.status !== 'menunggu_verifikasi') : 1;
       if (proof) {
@@ -181,8 +181,10 @@ export function billingRoutes(db, cfg, currentDate) {
           VALUES (?,?,?,?,?,${secondsFromNowSql})`,
           [bill.id, attachment.name, attachment.mime, attachment.bytes, attempt, cfg.delay]);
       }
-      // Simpan denda dari tanggal pengiriman bersama bukti dalam transaksi yang sama.
-      const fee = lateFee(bill.jumlah, bill.jatuh_tempo, currentDate(), cfg);
+      // Ganti foto saat verifikasi tanpa mengubah nominal yang sudah dibekukan.
+      const fee = bill.status === 'menunggu_verifikasi'
+        ? { late_fee: bill.denda, late_days: bill.hari_terlambat }
+        : lateFee(bill.jumlah, bill.jatuh_tempo, currentDate(), cfg);
       await sql(conn, "UPDATE tagihan SET status='menunggu_verifikasi',denda=?,hari_terlambat=? WHERE id=?",
         [fee.late_fee, fee.late_days, bill.id]);
       await sql(conn, `UPDATE kode_pembayaran SET status='terpakai'

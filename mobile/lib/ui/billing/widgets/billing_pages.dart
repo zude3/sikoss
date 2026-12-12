@@ -93,6 +93,7 @@ class _BillingListPageState extends State<BillingListPage> {
           children: [
             Heading(
               'Tagihan sewa',
+              eyebrow: 'SIMULASI PEMBAYARAN',
               subtitle: all.isEmpty
                   ? 'Tagihan muncul setelah booking disetujui.'
                   : all.first.text('property_name'),
@@ -145,11 +146,13 @@ class _BillingListPageState extends State<BillingListPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  status == 'paid' ? 'Riwayat pembayaran' : 'Daftar tagihan',
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
+                Expanded(
+                  child: Text(
+                    status == 'paid' ? 'Riwayat pembayaran' : 'Daftar tagihan',
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
                 TextButton(
@@ -201,19 +204,23 @@ class _BillingListPageState extends State<BillingListPage> {
                 padding: const EdgeInsets.only(bottom: 9),
                 child: Panel(
                   padding: EdgeInsets.zero,
-                  child: ListTile(
-                    leading: const Glyph('ecadc', color: primary),
-                    title: Text(
-                      billingPeriod(bill.text('starts_on')),
-                      style: const TextStyle(fontWeight: FontWeight.w800),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: ListTile(
+                      isThreeLine: true,
+                      leading: const Glyph('ecadc', color: primary),
+                      title: Text(
+                        billingPeriod(bill.text('starts_on')),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      subtitle: Text(
+                        "Total bayar ${billedTotal(bill)} · ${dateLabel(bill.text('due_on'))}\n"
+                        "Tagihan pokok ${rupiah(bill.number('amount'))} · "
+                        "${feeLabel(bill)} ${rupiah(bill.number('late_fee'))}",
+                      ),
+                      trailing: StatusBadge(bill.text('status')),
+                      onTap: () => open(bill),
                     ),
-                    subtitle: Text(
-                      "Total bayar ${billedTotal(bill)} · ${dateLabel(bill.text('due_on'))}\n"
-                      "Tagihan pokok ${rupiah(bill.number('amount'))} · "
-                      "${feeLabel(bill)} ${rupiah(bill.number('late_fee'))}",
-                    ),
-                    trailing: StatusBadge(bill.text('status')),
-                    onTap: () => open(bill),
                   ),
                 ),
               ),
@@ -293,6 +300,7 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
             children: [
               Heading(
                 'Tagihan ${billingPeriod(bill.text('starts_on'))}',
+                eyebrow: 'SIMULASI PEMBAYARAN',
                 subtitle:
                     '${invoiceCode(bill.id)} · ${bill.text('property_name')}',
               ),
@@ -331,6 +339,10 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                 child: Column(
                   children: [
                     DetailsRow('Kamar', bill.text('room_type')),
+                    const DetailsRow(
+                      'Asal tagihan',
+                      'Dibuat otomatis dari booking',
+                    ),
                     DetailsRow(
                       'Awal periode',
                       dateLabel(bill.text('starts_on')),
@@ -428,6 +440,11 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                     style: TextStyle(color: red),
                   ),
                 ),
+              const SizedBox(height: 12),
+              const Text(
+                'Aksi',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
               if (status == 'unpaid' || status == 'overdue')
                 SikosButton(
                   'Bayar (simulasi)',
