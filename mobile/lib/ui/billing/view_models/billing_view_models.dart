@@ -30,3 +30,11 @@ class ProofUploadViewModel extends AsyncViewModel<bool> {
     return true;
   });
 }
+
+class QuoteViewModel extends AsyncViewModel<RecordData> {
+  QuoteViewModel(this.repository, this.id);
+  final BillingRepository repository;
+  final int id;
+
+  Future<bool> load(String date) => run(() => repository.quote(id, date));
+}

@@ -10,6 +10,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../billing_amounts.dart';
 import '../view_models/billing_view_models.dart';
+import 'quote_page.dart';
 
 String invoiceCode(int id) => 'INV-${id.toString().padLeft(4, '0')}';
 
@@ -386,6 +387,19 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                     'Hapus bukti',
                     style: TextStyle(color: red),
                   ),
+                ),
+              if (status == 'unpaid' || status == 'overdue')
+                OutlinedButton(
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => QuotePage(
+                        repository: widget.repository,
+                        billId: bill.id,
+                      ),
+                    ),
+                  ),
+                  child: const Text('Simulasi pelunasan'),
                 ),
               if (status != 'paid')
                 SikosButton(

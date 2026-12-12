@@ -1,8 +1,8 @@
 import { Router } from 'express';
-import { conflict, id, missing } from '../../errors.js';
+import { ApiError, conflict, id, missing } from '../../errors.js';
 import { one, secondsFromNowSql, sql, transaction } from '../../db/index.js';
 import { photo, receivePhoto, sendPhoto } from '../../photos.js';
-import { addDays, nextBillingPeriods } from '../booking/calendar.js';
+import { addDays, addMonths, nextBillingPeriods, validDate } from '../booking/calendar.js';
 import { notify } from '../notifications/routes.js';
 import { lateFee } from './lateFee.js';
 
@@ -35,6 +35,23 @@ export function billingRoutes(db, cfg, currentDate) {
     const row = await one(db, fields + "WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')", [currentDate(), id(req.params.id), req.user.id]);
     if (!row) throw missing('Tagihan tidak ditemukan.');
     res.json(row);
+  });
+  router.get('/:id/quote', async (req, res) => {
+    const bill = await billFor(db, id(req.params.id), req.user.id);
+    if (bill.status === 'lunas') throw conflict('Tagihan sudah lunas');
+    const { date } = req.query;
+    const current = currentDate();
+    if (!validDate(date) || date < current || date > addMonths(current, 3)) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'Tanggal bayar harus dari hari ini hingga 3 bulan ke depan.');
+    }
+    const frozen = bill.status === 'menunggu_verifikasi';
+    const fee = frozen
+      ? { late_fee: bill.denda, late_days: bill.hari_terlambat, total_due: bill.jumlah + bill.denda }
+      : lateFee(bill.jumlah, bill.jatuh_tempo, date, cfg);
+    res.json({
+      bill_id: bill.id, date, due_on: bill.jatuh_tempo, amount: bill.jumlah,
+      ...fee, frozen, percent_per_day: cfg.lateFeePercentPerDay, max_percent: cfg.lateFeeMaxPercent,
+    });
   });
   router.get('/:id/proof', async (req, res) => {
     const bill = await billFor(db, id(req.params.id), req.user.id);
