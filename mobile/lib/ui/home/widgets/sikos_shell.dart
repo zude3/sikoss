@@ -22,6 +22,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../notifications/view_models/inbox_view_model.dart';
 import '../../notifications/widgets/inbox_page.dart';
+import '../../reviews/widgets/review_home_page.dart';
 import '../../reviews/widgets/review_pages.dart';
 
 class SiKosShell extends StatefulWidget {
@@ -86,8 +87,9 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
   );
   void openComplaints() =>
       push(ComplaintListPage(repository: complaints, bookings: bookings));
-  void openReviews() =>
-      push(ReviewsPage(repository: reviews, bookings: bookings));
+  void openReviews() => push(
+    ReviewHomePage(catalog: catalog, bookings: bookings, reviews: reviews),
+  );
   void openAlert(RecordData entry) {
     final id = entry.number('entity_id');
     switch (entry.text('module')) {
@@ -106,7 +108,7 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
           ),
         );
       case 'reviews':
-        openReviews();
+        push(ReviewsPage(repository: reviews, bookings: bookings));
     }
   }
 

@@ -12,6 +12,7 @@ import 'package:sikos/ui/booking/widgets/booking_pages.dart';
 import 'package:sikos/ui/catalog/widgets/catalog_pages.dart';
 import 'package:sikos/ui/complaints/widgets/complaint_pages.dart';
 import 'package:sikos/ui/notifications/widgets/inbox_page.dart';
+import 'package:sikos/ui/reviews/widgets/review_home_page.dart';
 import 'package:sikos/ui/reviews/widgets/review_pages.dart';
 
 void main() {
@@ -83,7 +84,11 @@ void main() {
         await tester.pumpAndSettle();
 
         await tap(find.text('Ulasan'));
+        expect(find.byType(ReviewHomePage), findsOneWidget);
+        await tap(find.text('Ulasan saya'));
         expect(find.byType(ReviewsPage), findsOneWidget);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
         await tester.pageBack();
         await tester.pumpAndSettle();
 
