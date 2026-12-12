@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../../data/repositories/billing_repository.dart';
 import '../../../domain/models/record.dart';
@@ -11,8 +10,12 @@ import '../../core/widgets.dart';
 import '../billing_amounts.dart';
 import '../view_models/billing_view_models.dart';
 import 'extension_page.dart';
+import 'payment_method_page.dart';
 import 'quote_page.dart';
+import 'proof_upload_page.dart';
 import 'receipt_page.dart';
+
+export 'proof_upload_page.dart';
 
 String invoiceCode(int id) => 'INV-${id.toString().padLeft(4, '0')}';
 
@@ -351,6 +354,11 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                           : 'Hubungi pemilik kos',
                     ),
                     DetailsRow('Penerima', bill.text('owner_name')),
+                    if (bill.has('used_payment_code'))
+                      DetailsRow(
+                        'Kode terpakai (simulasi)',
+                        bill.text('used_payment_code'),
+                      ),
                     if (status == 'paid')
                       DetailsRow(
                         'Diverifikasi',
@@ -419,6 +427,22 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                     'Hapus bukti',
                     style: TextStyle(color: red),
                   ),
+                ),
+              if (status == 'unpaid' || status == 'overdue')
+                SikosButton(
+                  'Bayar (simulasi)',
+                  onPressed: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => PaymentMethodPage(
+                          repository: widget.repository,
+                          billId: bill.id,
+                        ),
+                      ),
+                    );
+                    if (mounted) await vm.load();
+                  },
                 ),
               if (status == 'unpaid' || status == 'overdue')
                 OutlinedButton(
@@ -490,77 +514,6 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
           ),
         );
       },
-    ),
-  );
-}
-
-class ProofUploadPage extends StatefulWidget {
-  const ProofUploadPage({
-    super.key,
-    required this.repository,
-    required this.bill,
-  });
-  final BillingRepository repository;
-  final RecordData bill;
-  @override
-  State<ProofUploadPage> createState() => _ProofUploadPageState();
-}
-
-class _ProofUploadPageState extends State<ProofUploadPage> {
-  late final vm = ProofUploadViewModel(widget.repository, widget.bill.id);
-  XFile? file;
-  @override
-  void dispose() {
-    vm.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: vm,
-    builder: (context, _) => Scaffold(
-      appBar: AppBar(title: const Text('Unggah bukti')),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Heading(
-            'Unggah bukti',
-            subtitle:
-                'Tagihan ${billingPeriod(widget.bill.text('starts_on'))} · ${billedTotal(widget.bill)}',
-          ),
-          Panel(child: BillingAmounts(widget.bill)),
-          PhotoField(
-            file: file,
-            allowWebp: true,
-            onChanged: (value) => setState(() => file = value),
-            onRemove: () => setState(() => file = null),
-          ),
-          const SizedBox(height: 12),
-          const Panel(
-            color: tint,
-            child: Text(
-              'Bukti dapat diganti atau dihapus saat menunggu verifikasi atau setelah ditolak.',
-            ),
-          ),
-          if (vm.error != null)
-            Text(vm.error!, style: const TextStyle(color: red)),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: SikosButton(
-            'Kirim bukti pembayaran',
-            busy: vm.busy,
-            onPressed: file == null
-                ? null
-                : () async {
-                    final saved = await vm.upload(file!);
-                    if (saved && context.mounted) Navigator.pop(context, true);
-                  },
-          ),
-        ),
-      ),
     ),
   );
 }

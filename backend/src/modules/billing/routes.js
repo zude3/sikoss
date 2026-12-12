@@ -6,6 +6,7 @@ import { addDays, addMonths, nextBillingPeriods, validDate } from '../booking/ca
 import { notify } from '../notifications/routes.js';
 import { lateFee } from './lateFee.js';
 import { canRequestExtension, decideExtension, validateExtension } from './extension.js';
+import { generateCode, validatePaymentMethod } from './paymentCode.js';
 
 const extensionStatus = `CASE e.status WHEN 'menunggu' THEN 'pending'
   WHEN 'disetujui' THEN 'approved' WHEN 'ditolak' THEN 'rejected'
@@ -13,6 +14,16 @@ const extensionStatus = `CASE e.status WHEN 'menunggu' THEN 'pending'
 const extensionFields = `SELECT e.id,e.jatuh_tempo_lama AS previous_due_on,e.jatuh_tempo_diminta AS requested_due_on,
   e.alasan AS reason,${extensionStatus} AS status,e.catatan_keputusan AS decision_note,e.created_at
   FROM perpanjangan_tagihan e`;
+
+const activePaymentCode = "c.status='aktif' AND c.kedaluwarsa_at>UTC_TIMESTAMP(3)";
+const paymentCodeFields = `SELECT c.id,IF(c.metode='transfer_bank','bank_transfer','ewallet') AS method,
+  c.kode AS code,c.jumlah AS amount,c.kedaluwarsa_at AS expires_at,
+  GREATEST(0,TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(3),c.kedaluwarsa_at)) AS seconds_left,
+  CASE WHEN ${activePaymentCode} THEN 'active' WHEN c.status IN ('aktif','kedaluwarsa') THEN 'expired'
+    WHEN c.status='terpakai' THEN 'used' ELSE 'cancelled' END AS status,
+  (${activePaymentCode} AND c.jumlah<>?) AS amount_changed,c.created_at FROM kode_pembayaran c`;
+
+const minutesFromNowSql = 'CAST(TIMESTAMPADD(MINUTE,CAST(? AS SIGNED),UTC_TIMESTAMP(3)) AS DATETIME(3))';
 
 const fields = (extra = '') => `SELECT i.id,i.booking_id,i.periode AS starts_on,
   COALESCE(i.periode_selesai,DATE_ADD(i.periode,INTERVAL 1 MONTH)) AS ends_on,
@@ -43,7 +54,9 @@ export function billingRoutes(db, cfg, currentDate) {
     const row = await one(db, fields(`,i.status IN ('belum_bayar','terlambat','ditolak') AND NOT EXISTS
       (SELECT 1 FROM perpanjangan_tagihan WHERE tagihan_id=i.id AND status IN ('menunggu','disetujui')) AS can_extend,
       e.id AS extension_id,e.jatuh_tempo_diminta AS extension_requested_due_on,
-      ${extensionStatus} AS extension_status,e.catatan_keputusan AS extension_decision_note`) +
+      ${extensionStatus} AS extension_status,e.catatan_keputusan AS extension_decision_note,
+      (SELECT kode FROM kode_pembayaran WHERE tagihan_id=i.id AND status='terpakai'
+        ORDER BY id DESC LIMIT 1) AS used_payment_code`) +
       `LEFT JOIN perpanjangan_tagihan e ON e.id=(SELECT MAX(id) FROM perpanjangan_tagihan WHERE tagihan_id=i.id)
       WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')`,
       [currentDate(), id(req.params.id), req.user.id]);
@@ -101,6 +114,53 @@ export function billingRoutes(db, cfg, currentDate) {
     });
     res.sendStatus(204);
   });
+  router.get('/:id/payment-codes', async (req, res) => {
+    const codes = await transaction(db, async conn => {
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      const total = canRequestExtension(bill.status)
+        ? lateFee(bill.jumlah, bill.jatuh_tempo, currentDate(), cfg).total_due
+        : bill.jumlah + bill.denda;
+      return sql(conn, paymentCodeFields + ' WHERE c.tagihan_id=? ORDER BY c.id DESC', [total, bill.id]);
+    });
+    res.json(codes.map(code => ({ ...code, amount_changed: Boolean(code.amount_changed) })));
+  });
+  router.post('/:id/payment-codes', async (req, res) => {
+    const code = await transaction(db, async conn => {
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      if (!canRequestExtension(bill.status)) throw conflict('Status tagihan tidak mengizinkan pembuatan kode.');
+      const method = validatePaymentMethod(req.body?.method);
+      const { total_due: total } = lateFee(bill.jumlah, bill.jatuh_tempo, currentDate(), cfg);
+      if (total > 4_294_967_295) throw conflict('Nominal tagihan melebihi batas kode pembayaran.');
+      // Batalkan kode lama di transaksi yang sama agar selalu ada maksimal satu kode aktif.
+      await sql(conn, `UPDATE kode_pembayaran SET status=IF(kedaluwarsa_at<=UTC_TIMESTAMP(3),'kedaluwarsa','dibatalkan')
+        WHERE tagihan_id=? AND status='aktif'`, [bill.id]);
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        let inserted;
+        try {
+          inserted = await sql(conn, `INSERT INTO kode_pembayaran (tagihan_id,metode,kode,jumlah,kedaluwarsa_at)
+            VALUES (?,?,?,?,${minutesFromNowSql})`, [bill.id, method, generateCode(), total, cfg.paymentCodeTtlMinutes]);
+        } catch (error) {
+          if (error.code !== 'ER_DUP_ENTRY') throw error;
+          continue;
+        }
+        return one(conn, paymentCodeFields + ' WHERE c.id=?', [total, inserted.insertId]);
+      }
+      throw conflict('Kode pembayaran belum dapat dibuat. Silakan coba lagi.');
+    });
+    res.status(201).json({ ...code, amount_changed: Boolean(code.amount_changed) });
+  });
+  router.delete('/:id/payment-codes/:codeId', async (req, res) => {
+    await transaction(db, async conn => {
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      const code = await one(conn, 'SELECT id FROM kode_pembayaran WHERE id=? AND tagihan_id=?',
+        [id(req.params.codeId), bill.id]);
+      if (!code) throw missing('Kode pembayaran tidak ditemukan.');
+      const result = await sql(conn, `UPDATE kode_pembayaran SET status='dibatalkan'
+        WHERE id=? AND status='aktif' AND kedaluwarsa_at>UTC_TIMESTAMP(3)`, [code.id]);
+      if (!result.affectedRows) throw conflict('Hanya kode aktif yang dapat dibatalkan.');
+    });
+    res.sendStatus(204);
+  });
   router.get('/:id/proof', async (req, res) => {
     const bill = await billFor(db, id(req.params.id), req.user.id);
     sendPhoto(res, await one(db, 'SELECT mime,photo FROM bukti_pembayaran WHERE tagihan_id=?', [bill.id]));
@@ -125,6 +185,8 @@ export function billingRoutes(db, cfg, currentDate) {
       const fee = lateFee(bill.jumlah, bill.jatuh_tempo, currentDate(), cfg);
       await sql(conn, "UPDATE tagihan SET status='menunggu_verifikasi',denda=?,hari_terlambat=? WHERE id=?",
         [fee.late_fee, fee.late_days, bill.id]);
+      await sql(conn, `UPDATE kode_pembayaran SET status='terpakai'
+        WHERE tagihan_id=? AND status='aktif' AND kedaluwarsa_at>UTC_TIMESTAMP(3)`, [bill.id]);
       await notify(conn, req.user.id, 'billing', bill.id, 'Bukti pembayaran dikirim', 'Bukti transfer sedang menunggu verifikasi.');
     });
     res.sendStatus(204);
@@ -180,6 +242,7 @@ export async function refreshBilling(db, cfg, current) {
       AND i.jatuh_tempo=? AND i.denda=? AND i.hari_terlambat=?`,
       [fee.late_fee, fee.late_days, bill.id, bill.jatuh_tempo, bill.denda, bill.hari_terlambat]);
   }
+  await sql(db, "UPDATE kode_pembayaran SET status='kedaluwarsa' WHERE status='aktif' AND kedaluwarsa_at<=UTC_TIMESTAMP(3)");
   const users = cfg.billingSimulationUsers;
   if (!users.length) return;
   const userParameters = users.map(() => '?').join(',');

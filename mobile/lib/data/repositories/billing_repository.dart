@@ -30,6 +30,18 @@ class BillingRepository {
   );
   Future<void> cancelExtension(int id, int extensionId) async =>
       _api.request('DELETE', '/bills/$id/extensions/$extensionId');
+  Future<List<RecordData>> paymentCodes(int id) =>
+      _api.list('/bills/$id/payment-codes');
+  Future<RecordData> createPaymentCode(int id, String method) async =>
+      RecordData(
+        await _api.request(
+          'POST',
+          '/bills/$id/payment-codes',
+          body: {'method': method},
+        ) as Json,
+      );
+  Future<void> cancelPaymentCode(int id, int codeId) async =>
+      _api.request('DELETE', '/bills/$id/payment-codes/$codeId');
   Future<void> upload(int id, XFile file) =>
       _api.upload('PUT', '/bills/$id/proof', const {}, file);
   Future<void> delete(int id) async =>

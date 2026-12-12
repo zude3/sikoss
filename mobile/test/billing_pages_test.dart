@@ -11,6 +11,7 @@ import 'package:sikos/domain/models/record.dart';
 import 'package:sikos/ui/billing/receipt_pdf.dart';
 import 'package:sikos/ui/billing/widgets/billing_pages.dart';
 import 'package:sikos/ui/billing/widgets/extension_page.dart';
+import 'package:sikos/ui/billing/widgets/payment_method_page.dart';
 import 'package:sikos/ui/billing/widgets/quote_page.dart';
 
 BillingRepository mockBilling(MockClientHandler handler) {
@@ -45,6 +46,43 @@ void main() {
     final bytes = await buildReceipt(const RecordData(paidBill), 'Penyewa');
     expect(ascii.decode(bytes.take(4).toList()), '%PDF');
     expect(receiptNumber(1), 'KWT-0001');
+  });
+
+  testWidgets('kode pembayaran memakai hitung mundur dari server', (
+    tester,
+  ) async {
+    final repository = mockBilling((request) async {
+      final Object result;
+      if (request.url.path == '/api/bills/1/payment-codes') {
+        result = [
+          {
+            'id': 8,
+            'code': '000000123456',
+            'method': 'ewallet',
+            'status': 'active',
+            'amount': 101000,
+            'seconds_left': 2,
+          },
+        ];
+      } else {
+        expect(request.url.path, '/api/bills/1');
+        result = {...paidBill, 'status': 'unpaid'};
+      }
+      return http.Response(jsonEncode(result), 200);
+    });
+    await tester.pumpWidget(
+      MaterialApp(home: PaymentMethodPage(repository: repository, billId: 1)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('SIMULASI: tidak ada uang'), findsOneWidget);
+    expect(find.text('000000123456'), findsOneWidget);
+    expect(find.text('00:00:02'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('00:00:01'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Kode kedaluwarsa'), findsOneWidget);
+    expect(find.text('Buat kode baru'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final status in ['paid', 'unpaid']) {

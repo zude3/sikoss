@@ -60,3 +60,25 @@ class ExtensionViewModel
     return _fetch();
   });
 }
+
+class PaymentMethodViewModel
+    extends AsyncViewModel<(RecordData, List<RecordData>)> {
+  PaymentMethodViewModel(this.repository, this.id);
+  final BillingRepository repository;
+  final int id;
+
+  Future<(RecordData, List<RecordData>)> _fetch() async {
+    final codes = await repository.paymentCodes(id);
+    return (await repository.get(id), codes);
+  }
+
+  Future<bool> load() => run(_fetch);
+  Future<bool> create(String method) => run(() async {
+    await repository.createPaymentCode(id, method);
+    return _fetch();
+  });
+  Future<bool> cancel(int codeId) => run(() async {
+    await repository.cancelPaymentCode(id, codeId);
+    return _fetch();
+  });
+}
