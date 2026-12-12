@@ -1,0 +1,29 @@
+name: sikos
+description: "SiKos — Sistem Informasi Kos Terpadu"
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_svg: ^2.2.1
+  http: ^1.6.0
+  intl: ^0.20.3
+  image_picker: ^1.2.4
+  geolocator: ^14.0.2
+  url_launcher: ^6.3.2
+  flutter_map: ^8.2.2
+  latlong2: ^0.9.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/figma/

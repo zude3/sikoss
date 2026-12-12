@@ -1,0 +1,118 @@
+import { Router } from 'express';
+import { conflict, id, missing } from '../../errors.js';
+import { one, secondsFromNowSql, sql, transaction } from '../../db/index.js';
+import { photo, receivePhoto, sendPhoto } from '../../photos.js';
+import { addDays, nextBillingPeriods } from '../booking/calendar.js';
+import { notify } from '../notifications/routes.js';
+
+const fields = `SELECT i.id,i.booking_id,i.periode AS starts_on,
+  COALESCE(i.periode_selesai,DATE_ADD(i.periode,INTERVAL 1 MONTH)) AS ends_on,
+  i.jatuh_tempo AS due_on,i.jumlah AS amount,i.tgl_lunas AS paid_at,p.nama AS property_name,
+  p.bank,p.nomor_rekening AS account_number,p.nama_pemilik AS owner_name,r.nomor AS room_type,
+  q.id AS proof_id,q.path AS proof_name,q.catatan_penolakan AS proof_reason,q.updated_at AS submitted_at,
+  CASE WHEN q.id IS NULL THEN NULL WHEN i.status='menunggu_verifikasi' THEN 'pending'
+    WHEN i.status='lunas' THEN 'accepted' WHEN i.status='ditolak' THEN 'rejected' END AS proof_status,
+  CASE WHEN i.status='lunas' THEN 'paid' WHEN i.status='menunggu_verifikasi' THEN 'verifying'
+    WHEN i.jatuh_tempo<? THEN 'overdue' ELSE 'unpaid' END AS status
+  FROM tagihan i JOIN booking b ON b.id=i.booking_id JOIN kamar r ON r.id=b.kamar_id JOIN kos p ON p.id=r.kos_id
+  LEFT JOIN bukti_pembayaran q ON q.tagihan_id=i.id `;
+
+async function billFor(db, billId, userId, lock = false) {
+  const bill = await one(db, "SELECT i.id,i.status,i.jatuh_tempo FROM tagihan i JOIN booking b ON b.id=i.booking_id WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')" +
+    (lock ? ' FOR UPDATE' : ''), [billId, userId]);
+  if (!bill) throw missing('Tagihan tidak ditemukan.');
+  return bill;
+}
+
+export function billingRoutes(db, cfg, currentDate) {
+  const router = Router();
+  router.get('/', async (req, res) => {
+    res.json(await sql(db, fields + "WHERE b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas') ORDER BY i.periode DESC,i.id DESC LIMIT 150", [currentDate(), req.user.id]));
+  });
+  router.get('/:id', async (req, res) => {
+    const row = await one(db, fields + "WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')", [currentDate(), id(req.params.id), req.user.id]);
+    if (!row) throw missing('Tagihan tidak ditemukan.');
+    res.json(row);
+  });
+  router.get('/:id/proof', async (req, res) => {
+    const bill = await billFor(db, id(req.params.id), req.user.id);
+    sendPhoto(res, await one(db, 'SELECT mime,photo FROM bukti_pembayaran WHERE tagihan_id=?', [bill.id]));
+  });
+  router.put('/:id/proof', receivePhoto, async (req, res) => {
+    const attachment = photo(req.file, true, true);
+    await transaction(db, async conn => {
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      if (bill.status === 'lunas') throw conflict('Bukti tagihan lunas terkunci.');
+      const proof = await one(conn, 'SELECT id,attempt FROM bukti_pembayaran WHERE tagihan_id=?', [bill.id]);
+      const attempt = proof ? proof.attempt + Number(bill.status !== 'menunggu_verifikasi') : 1;
+      if (proof) {
+        await sql(conn, `UPDATE bukti_pembayaran SET path=?,mime=?,photo=?,attempt=?,updated_at=UTC_TIMESTAMP(3),
+          catatan_penolakan=NULL,process_after=${secondsFromNowSql} WHERE id=?`,
+          [attachment.name, attachment.mime, attachment.bytes, attempt, cfg.delay, proof.id]);
+      } else {
+        await sql(conn, `INSERT INTO bukti_pembayaran (tagihan_id,path,mime,photo,attempt,process_after)
+          VALUES (?,?,?,?,?,${secondsFromNowSql})`,
+          [bill.id, attachment.name, attachment.mime, attachment.bytes, attempt, cfg.delay]);
+      }
+      await sql(conn, "UPDATE tagihan SET status='menunggu_verifikasi' WHERE id=?", [bill.id]);
+      await notify(conn, req.user.id, 'billing', bill.id, 'Bukti pembayaran dikirim', 'Bukti transfer sedang menunggu verifikasi.');
+    });
+    res.sendStatus(204);
+  });
+  router.delete('/:id/proof', async (req, res) => {
+    await transaction(db, async conn => {
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      const proof = await one(conn, 'SELECT id FROM bukti_pembayaran WHERE tagihan_id=?', [bill.id]);
+      if (!proof) return;
+      if (!['menunggu_verifikasi', 'ditolak'].includes(bill.status)) throw conflict('Hanya bukti yang menunggu verifikasi atau ditolak yang dapat dihapus.');
+      await sql(conn, 'DELETE FROM bukti_pembayaran WHERE id=?', [proof.id]);
+      await sql(conn, 'UPDATE tagihan SET status=? WHERE id=?', [bill.jatuh_tempo < currentDate() ? 'terlambat' : 'belum_bayar', bill.id]);
+    });
+    res.sendStatus(204);
+  });
+  return router;
+}
+
+export async function ensureBills(db, booking, currentDate) {
+  for (const period of nextBillingPeriods(booking.starts_on, booking.months, currentDate)) {
+    await sql(db, 'INSERT INTO tagihan (booking_id,periode,periode_selesai,jatuh_tempo,jumlah) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id',
+      [booking.id, period.startsOn, period.endsOn, period.startsOn, booking.monthly_price]);
+  }
+}
+
+export async function refreshBilling(db, cfg, current) {
+  const bookings = await sql(db, `SELECT b.id,b.tgl_mulai AS starts_on,b.durasi_bulan AS months,
+    COALESCE(m.monthly_price,r.harga) AS monthly_price FROM booking b
+    JOIN kamar r ON r.id=b.kamar_id LEFT JOIN booking_modul2 m ON m.booking_id=b.id
+    WHERE b.status='disetujui' AND b.tgl_selesai>?`, [current]);
+  for (const booking of bookings) await ensureBills(db, booking, current);
+  const due = await sql(db, `SELECT i.id,i.jatuh_tempo,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id
+    WHERE b.status<>'dibatalkan' AND i.status IN ('belum_bayar','terlambat','ditolak') AND i.jatuh_tempo<=?
+    AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id=b.user_id AND n.event_key=
+      CONCAT(IF(i.jatuh_tempo<?,'bill-overdue:','bill-due:'),i.id))`, [addDays(current, 3), current]);
+  for (const bill of due) {
+    const overdue = bill.jatuh_tempo < current;
+    await notify(db, bill.user_id, 'billing', bill.id, overdue ? 'Tagihan terlambat' : 'Tagihan segera jatuh tempo',
+      'Tagihan sewa jatuh tempo ' + bill.jatuh_tempo + '.', (overdue ? 'bill-overdue:' : 'bill-due:') + bill.id);
+  }
+  const users = cfg.billingSimulationUsers;
+  if (!users.length) return;
+  const userParameters = users.map(() => '?').join(',');
+  const pending = await sql(db, `SELECT q.id,q.tagihan_id FROM bukti_pembayaran q JOIN tagihan i ON i.id=q.tagihan_id
+    JOIN booking b ON b.id=i.booking_id WHERE b.status<>'dibatalkan' AND i.status='menunggu_verifikasi' AND q.process_after<=UTC_TIMESTAMP(3)
+    AND b.user_id IN (${userParameters}) ORDER BY q.process_after,q.id LIMIT 50`, users);
+  for (const candidate of pending) {
+    await transaction(db, async conn => {
+      const bill = await one(conn, "SELECT i.id,i.status,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id WHERE i.id=? AND b.status<>'dibatalkan' FOR UPDATE", [candidate.tagihan_id]);
+      if (bill?.status !== 'menunggu_verifikasi') return;
+      const proof = await one(conn, 'SELECT id,attempt FROM bukti_pembayaran WHERE id=? AND process_after<=UTC_TIMESTAMP(3) FOR UPDATE', [candidate.id]);
+      if (!proof) return;
+      const rejected = cfg.demo && proof.attempt === 1;
+      const reason = rejected ? 'Simulasi demo: foto bukti belum dapat dibaca. Silakan unggah ulang.' : null;
+      await sql(conn, 'UPDATE bukti_pembayaran SET process_after=NULL,catatan_penolakan=? WHERE id=?', [reason, proof.id]);
+      await sql(conn, 'UPDATE tagihan SET status=?,tgl_lunas=? WHERE id=?', [rejected ? 'ditolak' : 'lunas', rejected ? null : current, bill.id]);
+      await notify(conn, bill.user_id, 'billing', bill.id, rejected ? 'Bukti perlu diunggah ulang' : 'Pembayaran lunas',
+        reason ?? 'Bukti transfer telah diterima oleh simulator.', 'proof:' + proof.id + ':' + proof.attempt);
+    });
+  }
+}

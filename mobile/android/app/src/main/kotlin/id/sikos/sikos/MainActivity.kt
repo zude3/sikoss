@@ -1,0 +1,102 @@
+package id.sikos.sikos
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.CalendarContract
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private val notificationChannel = "sikos_updates"
+    private val notificationIdExtra = "id.sikos.sikos.NOTIFICATION_ID"
+    private var deviceChannel: MethodChannel? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.hasExtra(notificationIdExtra)) {
+            deviceChannel?.invokeMethod("notificationOpened", null)
+        }
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val notifications = getSystemService(NotificationManager::class.java)
+        notifications.createNotificationChannel(NotificationChannel(
+            notificationChannel, "Pembaruan SiKos", NotificationManager.IMPORTANCE_DEFAULT
+        ))
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "id.sikos.sikos/device")
+        deviceChannel = channel
+        channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "takeNotification" -> {
+                        val id = intent.getIntExtra(notificationIdExtra, -1)
+                        intent.removeExtra(notificationIdExtra)
+                        result.success(id.takeIf { it > 0 })
+                    }
+                    "calendar" -> {
+                        val start = call.argument<Number>("start")?.toLong()
+                        val title = call.argument<String>("title")
+                        if (start == null || title.isNullOrBlank()) {
+                            result.error("INVALID_CALENDAR", "Jadwal belum lengkap.", null)
+                            return@setMethodCallHandler
+                        }
+                        val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+                            .putExtra(CalendarContract.Events.TITLE, title)
+                            .putExtra(CalendarContract.Events.EVENT_LOCATION, call.argument<String>("location"))
+                            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start)
+                            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start + 86400000L)
+                            .putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+                        try {
+                            startActivity(intent)
+                            result.success(null)
+                        } catch (_: ActivityNotFoundException) {
+                            result.error("NO_CALENDAR", "Kalender tidak tersedia.", null)
+                        }
+                    }
+                    "enableNotifications" -> {
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                            !getPreferences(MODE_PRIVATE).getBoolean("askedNotifications", false)
+                        ) {
+                            getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotifications", true).apply()
+                            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
+                        }
+                        result.success(null)
+                    }
+                    "notification" -> {
+                        val id = call.argument<Number>("id")?.toInt()
+                        val title = call.argument<String>("title")
+                        val body = call.argument<String>("body")
+                        val allowed = Build.VERSION.SDK_INT < 33 ||
+                            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                        if (allowed && id != null && title != null && body != null) {
+                            val open = Intent(this, MainActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                .putExtra(notificationIdExtra, id)
+                            val pending = PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                            val item = Notification.Builder(this, notificationChannel)
+                                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                                .setContentTitle(title)
+                                .setContentText(body)
+                                .setStyle(Notification.BigTextStyle().bigText(body))
+                                .setContentIntent(pending)
+                                .setAutoCancel(true)
+                                .build()
+                            notifications.notify(id, item)
+                        }
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+}

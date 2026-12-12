@@ -1,0 +1,41 @@
+import 'package:flutter/services.dart';
+
+class DeviceService {
+  static const _channel = MethodChannel('id.sikos.sikos/device');
+
+  Future<void> addCalendar({
+    required String title,
+    required String location,
+    required String startDate,
+  }) => _channel.invokeMethod<void>('calendar', {
+    'title': title,
+    'location': location,
+    'start': DateTime.parse(startDate)
+        .toUtc()
+        .add(DateTime.parse(startDate).timeZoneOffset)
+        .millisecondsSinceEpoch,
+  });
+
+  Future<void> enableNotifications() =>
+      _channel.invokeMethod<void>('enableNotifications');
+
+  Future<int?> takeNotification() =>
+      _channel.invokeMethod<int>('takeNotification');
+
+  void onNotificationOpened(Future<void> Function()? callback) {
+    _channel.setMethodCallHandler(
+      callback == null
+          ? null
+          : (call) async {
+              if (call.method == 'notificationOpened') await callback();
+            },
+    );
+  }
+
+  Future<void> showNotification(int id, String title, String body) =>
+      _channel.invokeMethod<void>('notification', {
+        'id': id,
+        'title': title,
+        'body': body,
+      });
+}

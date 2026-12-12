@@ -1,0 +1,10 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Ikon clock" clip-path="url(#clip0_0_4)">
+<path id="Vector" d="M8 4.66667V8L10 9.33333M14.6667 8C14.6667 9.76811 13.9643 11.4638 12.714 12.714C11.4638 13.9643 9.76811 14.6667 8 14.6667C6.23189 14.6667 4.5362 13.9643 3.28595 12.714C2.03571 11.4638 1.33333 9.76811 1.33333 8C1.33333 6.23189 2.03571 4.5362 3.28595 3.28595C4.5362 2.03571 6.23189 1.33333 8 1.33333C9.76811 1.33333 11.4638 2.03571 12.714 3.28595C13.9643 4.5362 14.6667 6.23189 14.6667 8Z" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" stroke="#256777"/>
+</g>
+<defs>
+<clipPath id="clip0_0_4">
+<rect width="16" height="16" fill="white"/>
+</clipPath>
+</defs>
+</svg>
