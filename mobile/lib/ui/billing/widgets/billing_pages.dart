@@ -10,6 +10,7 @@ import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../billing_amounts.dart';
 import '../view_models/billing_view_models.dart';
+import 'extension_page.dart';
 import 'quote_page.dart';
 
 String invoiceCode(int id) => 'INV-${id.toString().padLeft(4, '0')}';
@@ -231,7 +232,8 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
     super.initState();
     vm.load();
     pulse = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (vm.value?.text('status') == 'verifying' &&
+      if ((vm.value?.text('status') == 'verifying' ||
+              vm.value?.text('extension_status') == 'pending') &&
           (ModalRoute.of(context)?.isCurrent ?? false)) {
         vm.load();
       }
@@ -347,6 +349,25 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                 ),
               ),
               const SizedBox(height: 10),
+              if (bill.has('extension_id'))
+                Panel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Pengajuan perpanjangan terakhir'),
+                      StatusBadge(
+                        bill.text('extension_status'),
+                        label: extensionLabel(bill.text('extension_status')),
+                      ),
+                      DetailsRow(
+                        'Tanggal diminta',
+                        dateLabel(bill.text('extension_requested_due_on')),
+                      ),
+                      if (bill.has('extension_decision_note'))
+                        Text(bill.text('extension_decision_note')),
+                    ],
+                  ),
+                ),
               if (bill.has('proof_reason'))
                 Panel(
                   color: const Color(0xFFF9E7E3),
@@ -400,6 +421,26 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                     ),
                   ),
                   child: const Text('Simulasi pelunasan'),
+                ),
+              if (bill.flag('can_extend') || bill.has('extension_id'))
+                OutlinedButton(
+                  onPressed: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ExtensionPage(
+                          repository: widget.repository,
+                          billId: bill.id,
+                        ),
+                      ),
+                    );
+                    if (mounted) await vm.load();
+                  },
+                  child: Text(
+                    bill.flag('can_extend')
+                        ? 'Ajukan perpanjangan'
+                        : 'Riwayat perpanjangan',
+                  ),
                 ),
               if (status != 'paid')
                 SikosButton(

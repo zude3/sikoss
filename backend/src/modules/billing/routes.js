@@ -5,8 +5,16 @@ import { photo, receivePhoto, sendPhoto } from '../../photos.js';
 import { addDays, addMonths, nextBillingPeriods, validDate } from '../booking/calendar.js';
 import { notify } from '../notifications/routes.js';
 import { lateFee } from './lateFee.js';
+import { canRequestExtension, decideExtension, validateExtension } from './extension.js';
 
-const fields = `SELECT i.id,i.booking_id,i.periode AS starts_on,
+const extensionStatus = `CASE e.status WHEN 'menunggu' THEN 'pending'
+  WHEN 'disetujui' THEN 'approved' WHEN 'ditolak' THEN 'rejected'
+  WHEN 'dibatalkan' THEN 'cancelled' END`;
+const extensionFields = `SELECT e.id,e.jatuh_tempo_lama AS previous_due_on,e.jatuh_tempo_diminta AS requested_due_on,
+  e.alasan AS reason,${extensionStatus} AS status,e.catatan_keputusan AS decision_note,e.created_at
+  FROM perpanjangan_tagihan e`;
+
+const fields = (extra = '') => `SELECT i.id,i.booking_id,i.periode AS starts_on,
   COALESCE(i.periode_selesai,DATE_ADD(i.periode,INTERVAL 1 MONTH)) AS ends_on,
   i.jatuh_tempo AS due_on,i.jumlah AS amount,i.tgl_lunas AS paid_at,p.nama AS property_name,
   i.denda AS late_fee,i.hari_terlambat AS late_days,(i.jumlah+i.denda) AS total_due,
@@ -15,7 +23,7 @@ const fields = `SELECT i.id,i.booking_id,i.periode AS starts_on,
   CASE WHEN q.id IS NULL THEN NULL WHEN i.status='menunggu_verifikasi' THEN 'pending'
     WHEN i.status='lunas' THEN 'accepted' WHEN i.status='ditolak' THEN 'rejected' END AS proof_status,
   CASE WHEN i.status='lunas' THEN 'paid' WHEN i.status='menunggu_verifikasi' THEN 'verifying'
-    WHEN i.jatuh_tempo<? THEN 'overdue' ELSE 'unpaid' END AS status
+    WHEN i.jatuh_tempo<? THEN 'overdue' ELSE 'unpaid' END AS status${extra}
   FROM tagihan i JOIN booking b ON b.id=i.booking_id JOIN kamar r ON r.id=b.kamar_id JOIN kos p ON p.id=r.kos_id
   LEFT JOIN bukti_pembayaran q ON q.tagihan_id=i.id `;
 
@@ -29,11 +37,19 @@ async function billFor(db, billId, userId, lock = false) {
 export function billingRoutes(db, cfg, currentDate) {
   const router = Router();
   router.get('/', async (req, res) => {
-    res.json(await sql(db, fields + "WHERE b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas') ORDER BY i.periode DESC,i.id DESC LIMIT 150", [currentDate(), req.user.id]));
+    res.json(await sql(db, fields() + "WHERE b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas') ORDER BY i.periode DESC,i.id DESC LIMIT 150", [currentDate(), req.user.id]));
   });
   router.get('/:id', async (req, res) => {
-    const row = await one(db, fields + "WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')", [currentDate(), id(req.params.id), req.user.id]);
+    const row = await one(db, fields(`,i.status IN ('belum_bayar','terlambat','ditolak') AND NOT EXISTS
+      (SELECT 1 FROM perpanjangan_tagihan WHERE tagihan_id=i.id AND status IN ('menunggu','disetujui')) AS can_extend,
+      e.id AS extension_id,e.jatuh_tempo_diminta AS extension_requested_due_on,
+      ${extensionStatus} AS extension_status,e.catatan_keputusan AS extension_decision_note`) +
+      `LEFT JOIN perpanjangan_tagihan e ON e.id=(SELECT MAX(id) FROM perpanjangan_tagihan WHERE tagihan_id=i.id)
+      WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')`,
+      [currentDate(), id(req.params.id), req.user.id]);
     if (!row) throw missing('Tagihan tidak ditemukan.');
+    row.can_extend = Boolean(row.can_extend);
+    row.extension_max_days = cfg.extensionMaxDays;
     res.json(row);
   });
   router.get('/:id/quote', async (req, res) => {
@@ -52,6 +68,38 @@ export function billingRoutes(db, cfg, currentDate) {
       bill_id: bill.id, date, due_on: bill.jatuh_tempo, amount: bill.jumlah,
       ...fee, frozen, percent_per_day: cfg.lateFeePercentPerDay, max_percent: cfg.lateFeeMaxPercent,
     });
+  });
+  router.get('/:id/extensions', async (req, res) => {
+    res.json(await transaction(db, async conn => {
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      return sql(conn, extensionFields + ' WHERE e.tagihan_id=? ORDER BY e.id DESC', [bill.id]);
+    }));
+  });
+  router.post('/:id/extensions', async (req, res) => {
+    const extension = await transaction(db, async conn => {
+      // Kunci tagihan agar dua permintaan tidak bisa membuat pengajuan aktif bersamaan.
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      const { requested_due_on: requested, reason } = req.body ?? {};
+      const cleanReason = validateExtension(bill.jatuh_tempo, requested, reason, bill.status, cfg);
+      const existing = await one(conn, "SELECT id FROM perpanjangan_tagihan WHERE tagihan_id=? AND status IN ('menunggu','disetujui') LIMIT 1", [bill.id]);
+      if (existing) throw conflict('Perpanjangan sudah diajukan atau disetujui.');
+      const result = await sql(conn, `INSERT INTO perpanjangan_tagihan
+        (tagihan_id,jatuh_tempo_lama,jatuh_tempo_diminta,alasan,process_after)
+        VALUES (?,?,?,?,${secondsFromNowSql})`, [bill.id, bill.jatuh_tempo, requested, cleanReason, cfg.delay]);
+      return one(conn, extensionFields + ' WHERE e.id=?', [result.insertId]);
+    });
+    res.status(201).json(extension);
+  });
+  router.delete('/:id/extensions/:extId', async (req, res) => {
+    await transaction(db, async conn => {
+      const bill = await billFor(conn, id(req.params.id), req.user.id, true);
+      const extension = await one(conn, 'SELECT id,status FROM perpanjangan_tagihan WHERE id=? AND tagihan_id=?',
+        [id(req.params.extId), bill.id]);
+      if (!extension) throw missing('Pengajuan perpanjangan tidak ditemukan.');
+      if (extension.status !== 'menunggu') throw conflict('Hanya pengajuan menunggu yang dapat dibatalkan.');
+      await sql(conn, "UPDATE perpanjangan_tagihan SET status='dibatalkan',process_after=NULL WHERE id=?", [extension.id]);
+    });
+    res.sendStatus(204);
   });
   router.get('/:id/proof', async (req, res) => {
     const bill = await billFor(db, id(req.params.id), req.user.id);
@@ -135,6 +183,7 @@ export async function refreshBilling(db, cfg, current) {
   const users = cfg.billingSimulationUsers;
   if (!users.length) return;
   const userParameters = users.map(() => '?').join(',');
+  await refreshExtensions(db, cfg, current, users, userParameters);
   const pending = await sql(db, `SELECT q.id,q.tagihan_id FROM bukti_pembayaran q JOIN tagihan i ON i.id=q.tagihan_id
     JOIN booking b ON b.id=i.booking_id WHERE b.status<>'dibatalkan' AND i.status='menunggu_verifikasi' AND q.process_after<=UTC_TIMESTAMP(3)
     AND b.user_id IN (${userParameters}) ORDER BY q.process_after,q.id LIMIT 50`, users);
@@ -154,6 +203,37 @@ export async function refreshBilling(db, cfg, current) {
       }
       await notify(conn, bill.user_id, 'billing', bill.id, rejected ? 'Bukti perlu diunggah ulang' : 'Pembayaran lunas',
         reason ?? 'Bukti transfer telah diterima oleh simulator.', 'proof:' + proof.id + ':' + proof.attempt);
+    });
+  }
+}
+
+async function refreshExtensions(db, cfg, current, users, userParameters) {
+  const pending = await sql(db, `SELECT e.id,e.tagihan_id,b.user_id FROM perpanjangan_tagihan e
+    JOIN tagihan i ON i.id=e.tagihan_id JOIN booking b ON b.id=i.booking_id
+    WHERE b.status<>'dibatalkan' AND e.status='menunggu' AND e.process_after<=UTC_TIMESTAMP(3)
+    AND b.user_id IN (${userParameters}) ORDER BY e.process_after,e.id LIMIT 50`, users);
+  for (const candidate of pending) {
+    await transaction(db, async conn => {
+      // Urutan kunci sama dengan endpoint pengajuan dan unggah bukti.
+      const bill = await one(conn, `SELECT i.id,i.status,i.jumlah,i.jatuh_tempo FROM tagihan i JOIN booking b ON b.id=i.booking_id
+        WHERE i.id=? AND b.user_id=? AND b.status<>'dibatalkan' FOR UPDATE`, [candidate.tagihan_id, candidate.user_id]);
+      if (!bill) return;
+      const extension = await one(conn, `SELECT id,jatuh_tempo_diminta FROM perpanjangan_tagihan
+        WHERE id=? AND tagihan_id=? AND status='menunggu' AND process_after<=UTC_TIMESTAMP(3) FOR UPDATE`,
+        [candidate.id, bill.id]);
+      if (!extension) return;
+      const requested = extension.jatuh_tempo_diminta;
+      const result = canRequestExtension(bill.status)
+        ? decideExtension(bill.jatuh_tempo, requested, cfg)
+        : { status: 'ditolak', note: 'Status tagihan sudah berubah' };
+      if (result.status === 'disetujui') {
+        const fee = lateFee(bill.jumlah, requested, current, cfg);
+        const status = bill.status === 'ditolak' ? 'ditolak' : fee.late_days > 0 ? 'terlambat' : 'belum_bayar';
+        await sql(conn, 'UPDATE tagihan SET jatuh_tempo=?,denda=?,hari_terlambat=?,status=? WHERE id=?',
+          [requested, fee.late_fee, fee.late_days, status, bill.id]);
+      }
+      await sql(conn, 'UPDATE perpanjangan_tagihan SET status=?,catatan_keputusan=?,process_after=NULL WHERE id=?',
+        [result.status, result.note, extension.id]);
     });
   }
 }

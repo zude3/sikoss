@@ -15,6 +15,21 @@ class BillingRepository {
         as Json,
   );
   Future<Uint8List> proof(int id) => _api.bytes('/bills/$id/proof');
+  Future<List<RecordData>> extensions(int id) =>
+      _api.list('/bills/$id/extensions');
+  Future<RecordData> requestExtension(
+    int id,
+    String date,
+    String reason,
+  ) async => RecordData(
+    await _api.request(
+      'POST',
+      '/bills/$id/extensions',
+      body: {'requested_due_on': date, 'reason': reason},
+    ) as Json,
+  );
+  Future<void> cancelExtension(int id, int extensionId) async =>
+      _api.request('DELETE', '/bills/$id/extensions/$extensionId');
   Future<void> upload(int id, XFile file) =>
       _api.upload('PUT', '/bills/$id/proof', const {}, file);
   Future<void> delete(int id) async =>
