@@ -36,6 +36,22 @@ export function leaseDates(startsOn, months, currentDate) {
   return { startsOn, endsOn: addMonths(startsOn, months), months };
 }
 
+export function availableStartDates(firstDate, lastDate, months, reservations, limit = 3) {
+  const dates = [];
+  let candidate = firstDate;
+  while (candidate <= lastDate && dates.length < limit) {
+    const endsOn = addMonths(candidate, months);
+    const blocking = reservations.find(row => row.starts_on < endsOn && row.ends_on > candidate);
+    if (blocking) {
+      candidate = blocking.ends_on;
+    } else {
+      dates.push({ starts_on: candidate, ends_on: endsOn });
+      candidate = addDays(candidate, 1);
+    }
+  }
+  return dates;
+}
+
 export function nextBillingPeriods(leaseStart, months, currentDate) {
   const result = [];
   for (let index = 0; index < months; index++) {

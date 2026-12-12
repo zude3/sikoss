@@ -125,11 +125,13 @@ class _BillingListPageState extends State<BillingListPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  status == 'paid' ? 'Riwayat pembayaran' : 'Daftar tagihan',
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
+                Flexible(
+                  child: Text(
+                    status == 'paid' ? 'Riwayat pembayaran' : 'Daftar tagihan',
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
                 TextButton(

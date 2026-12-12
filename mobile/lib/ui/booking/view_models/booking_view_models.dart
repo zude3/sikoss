@@ -29,11 +29,10 @@ class BookingDetailViewModel extends AsyncViewModel<RecordData> {
 class BookingFormViewModel extends AsyncViewModel<RecordData> {
   BookingFormViewModel(this.repository);
   final BookingRepository repository;
-  (int, String, int)? _submission;
+  (String, int, String, int)? _submission;
   String? _requestKey;
 
-  Future<bool> submit(int typeId, String startsOn, int months) => run(() {
-    final submission = (typeId, startsOn, months);
+  String _keyFor((String, int, String, int) submission) {
     if (_submission != submission) {
       _submission = submission;
       final random = Random.secure();
@@ -42,8 +41,21 @@ class BookingFormViewModel extends AsyncViewModel<RecordData> {
         (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
       ).join();
     }
-    return repository.submit(typeId, startsOn, months, _requestKey!);
-  });
+    return _requestKey!;
+  }
+
+  Future<bool> submit(int typeId, String startsOn, int months) => run(
+    () => repository.submit(
+      typeId,
+      startsOn,
+      months,
+      _keyFor(('booking', typeId, startsOn, months)),
+    ),
+  );
+
+  Future<bool> extend(int id, int months) => run(
+    () => repository.extend(id, months, _keyFor(('extension', id, '', months))),
+  );
   Future<bool> reschedule(int id, String startsOn, int version) =>
       run(() => repository.edit(id, startsOn, version));
 }

@@ -130,7 +130,13 @@ try {
   assert.equal(approved.can_cancel, true);
   assert.equal((await call('/api/bookings/' + collision.id, outsider)).status, 'rejected');
   await call('/api/bookings/' + booking.id, { ...outsider, status: 404 });
-  console.log('M2: persetujuan, bentrok, dan kepemilikan lulus.');
+  const availabilityPath = '/api/bookings/availability?room_id=' + room.insertId + '&months=1&starts_on=';
+  const occupied = await call(availabilityPath + startsOn, owner);
+  assert.equal(occupied.available, false);
+  assert.equal(occupied.suggestions[0].starts_on, approved.ends_on);
+  assert.equal((await call(availabilityPath + approved.ends_on, owner)).available, true);
+  await call('/api/bookings/' + booking.id + '/extensions', { ...owner, method: 'POST', body: { months: 1 }, status: 409 });
+  console.log('M2: persetujuan, bentrok, rekomendasi tanggal, dan kepemilikan lulus.');
 
   const invoices = await call('/api/bills', owner);
   const bill = invoices.find(row => row.booking_id === booking.id);
@@ -161,6 +167,31 @@ try {
       [signedIn.user.id, room.insertId, start, addMonths(start, 1)])).insertId;
   }
   const active = await lease(addDays(current, -5));
+  const activeBooking = await call('/api/bookings/' + active, owner);
+  assert.equal(activeBooking.can_extend, true);
+  const extensionPath = '/api/bookings/' + active + '/extensions';
+  const extensionRequest = { method: 'POST', body: { months: 1 } };
+  await call(extensionPath, { ...outsider, ...extensionRequest, status: 404 });
+  const blocking = await sql(db, `INSERT INTO booking (user_id,kamar_id,tgl_mulai,tgl_selesai,durasi_bulan,status)
+    VALUES (?,?,?,?,1,'disetujui')`, [other.user.id, room.insertId, activeBooking.ends_on, addMonths(activeBooking.ends_on, 1)]);
+  await call(extensionPath, { ...owner, ...extensionRequest, status: 409 });
+  await sql(db, "UPDATE booking SET status='dibatalkan' WHERE id=?", [blocking.insertId]);
+  const extensionKey = randomUUID();
+  const extension = await call(extensionPath, { ...owner, ...extensionRequest, requestKey: extensionKey, status: 201 });
+  assert.equal(extension.starts_on, activeBooking.ends_on);
+  assert.equal(extension.extension_of, active);
+  assert.equal((await call(extensionPath, { ...owner, ...extensionRequest, requestKey: extensionKey })).id, extension.id);
+  await call(extensionPath, { ...owner, ...extensionRequest, status: 409 });
+  await call('/api/bookings/' + extension.id, { ...owner, method: 'PATCH', body: { starts_on: addDays(extension.starts_on, 1) }, status: 409 });
+  assert.equal((await call('/api/bookings/' + active, owner)).next_extension_id, extension.id);
+  assert.equal((await call('/api/bills', owner)).some(row => row.booking_id === extension.id), false);
+  await sql(db, 'UPDATE booking_modul2 SET decision_due_at=UTC_TIMESTAMP(3) WHERE booking_id=?', [extension.id]);
+  await decideBooking(db, extension, current, ensureBills);
+  assert.equal((await call('/api/bookings/' + extension.id, owner)).status, 'approved');
+  const extensionBill = (await call('/api/bills', owner)).find(row => row.booking_id === extension.id);
+  assert.equal(extensionBill.starts_on, activeBooking.ends_on);
+  assert.equal(extensionBill.amount, activeBooking.monthly_price);
+  console.log('M2: perpanjangan, cek bentrok, dan tagihan setelah persetujuan lulus.');
   const complaintFields = { booking_id: active, category: 'Air & pipa', description: 'Keran kamar bocor.' };
   await call('/api/complaints', { ...owner, method: 'POST', status: 413, body: form(complaintFields, 4) });
   const complaint = await call('/api/complaints', { ...owner, method: 'POST', status: 201, body: form(complaintFields, false) });

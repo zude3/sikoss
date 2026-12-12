@@ -9,6 +9,18 @@ class BookingRepository {
       _api.list('/bookings', query: {'status': ?status, 'lease': ?lease});
   Future<RecordData> get(int id) => _api.object('/bookings/$id');
 
+  Future<RecordData> availability(
+    int roomId,
+    String startsOn,
+    int months,
+  ) async => RecordData(
+    await _api.request(
+      'GET',
+      '/bookings/availability',
+      query: {'room_id': '$roomId', 'starts_on': startsOn, 'months': '$months'},
+    ) as Json,
+  );
+
   Future<RecordData> submit(
     int typeId,
     String startsOn,
@@ -29,6 +41,16 @@ class BookingRepository {
           'PATCH',
           '/bookings/$id',
           body: {'starts_on': startsOn, 'version': version},
+        ) as Json,
+      );
+
+  Future<RecordData> extend(int id, int months, String requestKey) async =>
+      RecordData(
+        await _api.request(
+          'POST',
+          '/bookings/$id/extensions',
+          body: {'months': months},
+          headers: {'Idempotency-Key': requestKey},
         ) as Json,
       );
 
