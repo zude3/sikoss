@@ -4,10 +4,12 @@ import { one, secondsFromNowSql, sql, transaction } from '../../db/index.js';
 import { photo, receivePhoto, sendPhoto } from '../../photos.js';
 import { addDays, nextBillingPeriods } from '../booking/calendar.js';
 import { notify } from '../notifications/routes.js';
+import { lateFee } from './lateFee.js';
 
 const fields = `SELECT i.id,i.booking_id,i.periode AS starts_on,
   COALESCE(i.periode_selesai,DATE_ADD(i.periode,INTERVAL 1 MONTH)) AS ends_on,
   i.jatuh_tempo AS due_on,i.jumlah AS amount,i.tgl_lunas AS paid_at,p.nama AS property_name,
+  i.denda AS late_fee,i.hari_terlambat AS late_days,(i.jumlah+i.denda) AS total_due,
   p.bank,p.nomor_rekening AS account_number,p.nama_pemilik AS owner_name,r.nomor AS room_type,
   q.id AS proof_id,q.path AS proof_name,q.catatan_penolakan AS proof_reason,q.updated_at AS submitted_at,
   CASE WHEN q.id IS NULL THEN NULL WHEN i.status='menunggu_verifikasi' THEN 'pending'
@@ -18,7 +20,7 @@ const fields = `SELECT i.id,i.booking_id,i.periode AS starts_on,
   LEFT JOIN bukti_pembayaran q ON q.tagihan_id=i.id `;
 
 async function billFor(db, billId, userId, lock = false) {
-  const bill = await one(db, "SELECT i.id,i.status,i.jatuh_tempo FROM tagihan i JOIN booking b ON b.id=i.booking_id WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')" +
+  const bill = await one(db, "SELECT i.id,i.status,i.jatuh_tempo,i.jumlah,i.denda,i.hari_terlambat FROM tagihan i JOIN booking b ON b.id=i.booking_id WHERE i.id=? AND b.user_id=? AND (b.status<>'dibatalkan' OR i.status='lunas')" +
     (lock ? ' FOR UPDATE' : ''), [billId, userId]);
   if (!bill) throw missing('Tagihan tidak ditemukan.');
   return bill;
@@ -54,7 +56,10 @@ export function billingRoutes(db, cfg, currentDate) {
           VALUES (?,?,?,?,?,${secondsFromNowSql})`,
           [bill.id, attachment.name, attachment.mime, attachment.bytes, attempt, cfg.delay]);
       }
-      await sql(conn, "UPDATE tagihan SET status='menunggu_verifikasi' WHERE id=?", [bill.id]);
+      // Simpan denda dari tanggal pengiriman bersama bukti dalam transaksi yang sama.
+      const fee = lateFee(bill.jumlah, bill.jatuh_tempo, currentDate(), cfg);
+      await sql(conn, "UPDATE tagihan SET status='menunggu_verifikasi',denda=?,hari_terlambat=? WHERE id=?",
+        [fee.late_fee, fee.late_days, bill.id]);
       await notify(conn, req.user.id, 'billing', bill.id, 'Bukti pembayaran dikirim', 'Bukti transfer sedang menunggu verifikasi.');
     });
     res.sendStatus(204);
@@ -66,7 +71,10 @@ export function billingRoutes(db, cfg, currentDate) {
       if (!proof) return;
       if (!['menunggu_verifikasi', 'ditolak'].includes(bill.status)) throw conflict('Hanya bukti yang menunggu verifikasi atau ditolak yang dapat dihapus.');
       await sql(conn, 'DELETE FROM bukti_pembayaran WHERE id=?', [proof.id]);
-      await sql(conn, 'UPDATE tagihan SET status=? WHERE id=?', [bill.jatuh_tempo < currentDate() ? 'terlambat' : 'belum_bayar', bill.id]);
+      const current = currentDate();
+      const fee = lateFee(bill.jumlah, bill.jatuh_tempo, current, cfg);
+      await sql(conn, 'UPDATE tagihan SET status=?,denda=?,hari_terlambat=? WHERE id=?',
+        [fee.late_days > 0 ? 'terlambat' : 'belum_bayar', fee.late_fee, fee.late_days, bill.id]);
     });
     res.sendStatus(204);
   });
@@ -95,6 +103,18 @@ export async function refreshBilling(db, cfg, current) {
     await notify(db, bill.user_id, 'billing', bill.id, overdue ? 'Tagihan terlambat' : 'Tagihan segera jatuh tempo',
       'Tagihan sewa jatuh tempo ' + bill.jatuh_tempo + '.', (overdue ? 'bill-overdue:' : 'bill-due:') + bill.id);
   }
+  const feeBills = await sql(db, `SELECT i.id,i.jumlah,i.jatuh_tempo,i.denda,i.hari_terlambat FROM tagihan i
+    JOIN booking b ON b.id=i.booking_id WHERE b.status<>'dibatalkan'
+    AND i.status IN ('belum_bayar','terlambat','ditolak') AND i.jatuh_tempo<?`, [current]);
+  for (const bill of feeBills) {
+    const fee = lateFee(bill.jumlah, bill.jatuh_tempo, current, cfg);
+    if (bill.denda === fee.late_fee && bill.hari_terlambat === fee.late_days) continue;
+    // Periksa ulang status dan jatuh tempo agar hasil lama tidak menimpa pengiriman bukti.
+    await sql(db, `UPDATE tagihan i JOIN booking b ON b.id=i.booking_id SET i.denda=?,i.hari_terlambat=?
+      WHERE i.id=? AND b.status<>'dibatalkan' AND i.status IN ('belum_bayar','terlambat','ditolak')
+      AND i.jatuh_tempo=? AND i.denda=? AND i.hari_terlambat=?`,
+      [fee.late_fee, fee.late_days, bill.id, bill.jatuh_tempo, bill.denda, bill.hari_terlambat]);
+  }
   const users = cfg.billingSimulationUsers;
   if (!users.length) return;
   const userParameters = users.map(() => '?').join(',');
@@ -103,7 +123,7 @@ export async function refreshBilling(db, cfg, current) {
     AND b.user_id IN (${userParameters}) ORDER BY q.process_after,q.id LIMIT 50`, users);
   for (const candidate of pending) {
     await transaction(db, async conn => {
-      const bill = await one(conn, "SELECT i.id,i.status,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id WHERE i.id=? AND b.status<>'dibatalkan' FOR UPDATE", [candidate.tagihan_id]);
+      const bill = await one(conn, "SELECT i.id,i.status,i.jumlah,i.jatuh_tempo,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id WHERE i.id=? AND b.status<>'dibatalkan' FOR UPDATE", [candidate.tagihan_id]);
       if (bill?.status !== 'menunggu_verifikasi') return;
       const proof = await one(conn, 'SELECT id,attempt FROM bukti_pembayaran WHERE id=? AND process_after<=UTC_TIMESTAMP(3) FOR UPDATE', [candidate.id]);
       if (!proof) return;
@@ -111,6 +131,10 @@ export async function refreshBilling(db, cfg, current) {
       const reason = rejected ? 'Simulasi demo: foto bukti belum dapat dibaca. Silakan unggah ulang.' : null;
       await sql(conn, 'UPDATE bukti_pembayaran SET process_after=NULL,catatan_penolakan=? WHERE id=?', [reason, proof.id]);
       await sql(conn, 'UPDATE tagihan SET status=?,tgl_lunas=? WHERE id=?', [rejected ? 'ditolak' : 'lunas', rejected ? null : current, bill.id]);
+      if (rejected) {
+        const fee = lateFee(bill.jumlah, bill.jatuh_tempo, current, cfg);
+        await sql(conn, 'UPDATE tagihan SET denda=?,hari_terlambat=? WHERE id=?', [fee.late_fee, fee.late_days, bill.id]);
+      }
       await notify(conn, bill.user_id, 'billing', bill.id, rejected ? 'Bukti perlu diunggah ulang' : 'Pembayaran lunas',
         reason ?? 'Bukti transfer telah diterima oleh simulator.', 'proof:' + proof.id + ':' + proof.attempt);
     });

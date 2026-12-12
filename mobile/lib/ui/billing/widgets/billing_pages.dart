@@ -8,6 +8,7 @@ import '../../../domain/models/record.dart';
 import '../../core/photo_field.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
+import '../billing_amounts.dart';
 import '../view_models/billing_view_models.dart';
 
 String invoiceCode(int id) => 'INV-${id.toString().padLeft(4, '0')}';
@@ -106,7 +107,7 @@ class _BillingListPageState extends State<BillingListPage> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          rupiah(unpaid.first.number('amount')),
+                          billedTotal(unpaid.first),
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 28,
@@ -115,6 +116,11 @@ class _BillingListPageState extends State<BillingListPage> {
                         ),
                         Text(
                           'Tagihan ${billingPeriod(unpaid.first.text('starts_on'))} · ${statusLabel(unpaid.first.text('status'))}',
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                        Text(
+                          "Tagihan pokok ${rupiah(unpaid.first.number('amount'))} · "
+                          "${feeLabel(unpaid.first)} ${rupiah(unpaid.first.number('late_fee'))}",
                           style: const TextStyle(color: Colors.white),
                         ),
                       ],
@@ -188,7 +194,9 @@ class _BillingListPageState extends State<BillingListPage> {
                       style: const TextStyle(fontWeight: FontWeight.w800),
                     ),
                     subtitle: Text(
-                      '${rupiah(bill.number('amount'))} · ${dateLabel(bill.text('due_on'))}',
+                      "Total bayar ${billedTotal(bill)} · ${dateLabel(bill.text('due_on'))}\n"
+                      "Tagihan pokok ${rupiah(bill.number('amount'))} · "
+                      "${feeLabel(bill)} ${rupiah(bill.number('late_fee'))}",
                     ),
                     trailing: StatusBadge(bill.text('status')),
                     onTap: () => open(bill),
@@ -290,12 +298,13 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                       ),
                     ),
                     Text(
-                      rupiah(bill.number('amount')),
+                      billedTotal(bill),
                       style: const TextStyle(
                         fontSize: 28,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                    BillingAmounts(bill),
                     Text('Jatuh tempo ${dateLabel(bill.text('due_on'))}'),
                   ],
                 ),
@@ -438,8 +447,9 @@ class _ProofUploadPageState extends State<ProofUploadPage> {
           Heading(
             'Unggah bukti',
             subtitle:
-                'Tagihan ${billingPeriod(widget.bill.text('starts_on'))} · ${rupiah(widget.bill.number('amount'))}',
+                'Tagihan ${billingPeriod(widget.bill.text('starts_on'))} · ${billedTotal(widget.bill)}',
           ),
+          Panel(child: BillingAmounts(widget.bill)),
           PhotoField(
             file: file,
             allowWebp: true,
