@@ -16,6 +16,9 @@ class DeviceService {
         .millisecondsSinceEpoch,
   });
 
+  Future<void> shareText({required String title, required String text}) =>
+      _channel.invokeMethod<void>('shareText', {'title': title, 'text': text});
+
   Future<void> enableNotifications() =>
       _channel.invokeMethod<void>('enableNotifications');
 

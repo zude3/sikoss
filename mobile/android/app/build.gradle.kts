@@ -1,8 +1,27 @@
+import java.net.URI
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Read the same --dart-define used by the shared URL in Flutter.
+val listingLinkHost = providers.gradleProperty("dart-defines").orNull
+    ?.split(",")
+    ?.map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+    ?.firstOrNull { it.startsWith("SIKOS_LINK_ORIGIN=") }
+    ?.substringAfter("=")
+    ?.let { URI(it) }
+    ?.also {
+        require(it.scheme == "https" && it.host != null && it.port in listOf(-1, 443) &&
+            it.rawUserInfo == null && it.rawQuery == null && it.rawFragment == null &&
+            (it.path.isNullOrEmpty() || it.path == "/")) {
+            "SIKOS_LINK_ORIGIN must be an HTTPS origin, such as https://sikos.example.com"
+        }
+    }
+    ?.host ?: "unconfigured.invalid"
 
 android {
     namespace = "id.sikos.sikos"
@@ -17,6 +36,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "id.sikos.sikos"
+        manifestPlaceholders["sikosLinkHost"] = listingLinkHost
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 26

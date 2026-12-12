@@ -7,6 +7,7 @@ import { authRoutes, requireUser } from './modules/auth/routes.js';
 import { today } from './modules/booking/calendar.js';
 import { bookingRoutes } from './modules/booking/routes.js';
 import { catalogRoutes, legacyKosRoutes } from './modules/catalog/routes.js';
+import { listingRoutes } from './modules/catalog/listing_routes.js';
 import { billingRoutes } from './modules/billing/routes.js';
 import { complaintRoutes } from './modules/complaints/routes.js';
 import { reviewRoutes } from './modules/reviews/routes.js';
@@ -22,6 +23,20 @@ export function createApp(db, cfg) {
     await one(db, 'SELECT 1 AS ok');
     res.header('Access-Control-Allow-Origin', '*').json({ ok: true, status: 'ok', database: 'terhubung' });
   });
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    if (!cfg.androidLinkFingerprints?.length) {
+      return res.sendStatus(404);
+    }
+    return res.json([{
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'id.sikos.sikos',
+        sha256_cert_fingerprints: cfg.androidLinkFingerprints,
+      },
+    }]);
+  });
+  app.use('/iklan', listingRoutes(db));
   app.use('/kos', (_req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*');
     next();

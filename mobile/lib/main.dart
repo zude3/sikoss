@@ -1,8 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'data/repositories/auth_repository.dart';
+import 'data/repositories/booking_repository.dart';
+import 'data/repositories/catalog_repository.dart';
+import 'data/repositories/review_repository.dart';
+import 'data/services/property_links.dart';
 import 'ui/auth/widgets/login_page.dart';
+import 'ui/catalog/widgets/catalog_pages.dart';
 import 'ui/core/theme.dart';
 import 'ui/home/widgets/sikos_shell.dart';
 
@@ -27,14 +33,63 @@ class SiKosApp extends StatefulWidget {
 
 class _SiKosAppState extends State<SiKosApp> {
   late final auth = AuthRepository(widget.baseUrl);
+  final _navigator = GlobalKey<NavigatorState>();
+  int? _pendingPropertyId;
+
+  @override
+  void initState() {
+    super.initState();
+    auth.addListener(_scheduleProperty);
+    PropertyLinks.listen(_readPropertyLink);
+    _readPropertyLink();
+  }
+
+  Future<void> _readPropertyLink() async {
+    try {
+      final id = PropertyLinks.propertyId(await PropertyLinks.take());
+      if (!mounted || id == null) return;
+      _pendingPropertyId = id;
+      _scheduleProperty();
+    } on MissingPluginException {
+      // The public listing URL is handled by the browser on other platforms.
+    } on PlatformException {
+      // The app can still be opened from its launcher.
+    }
+  }
+
+  void _scheduleProperty() {
+    if (_pendingPropertyId == null || auth.user == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || auth.user == null) return;
+      final id = _pendingPropertyId;
+      final navigator = _navigator.currentState;
+      if (id == null || navigator == null) return;
+      _pendingPropertyId = null;
+      navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => PropertyPage(
+            repository: CatalogRepository(auth.service),
+            bookings: BookingRepository(auth.service),
+            reviews: ReviewRepository(auth.service),
+            id: id,
+          ),
+        ),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   @override
   void dispose() {
+    PropertyLinks.listen(null);
+    auth.removeListener(_scheduleProperty);
     auth.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: _navigator,
     title: 'SiKos',
     theme: sikosTheme(),
     debugShowCheckedModeBanner: false,
