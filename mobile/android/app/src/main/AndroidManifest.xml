@@ -38,6 +38,15 @@
                 <data android:host="${sikosLinkHost}" android:pathPrefix="/iklan/kos/"/>
             </intent-filter>
         </activity>
+        <provider
+            android:name=".BookingPdfProvider"
+            android:authorities="${applicationId}.booking-pdf"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/booking_pdf_paths" />
+        </provider>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

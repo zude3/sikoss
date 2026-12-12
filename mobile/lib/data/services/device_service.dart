@@ -22,6 +22,24 @@ class DeviceService {
   Future<void> enableNotifications() =>
       _channel.invokeMethod<void>('enableNotifications');
 
+  Future<bool> exportBookingPdf({
+    required bool share,
+    required String code,
+    required String property,
+    required String room,
+    required String startsOn,
+    required String lastDay,
+  }) async =>
+      await _channel.invokeMethod<bool>('exportBookingPdf', {
+        'share': share,
+        'code': code,
+        'property': property,
+        'room': room,
+        'startsOn': startsOn,
+        'lastDay': lastDay,
+      }) ??
+      false;
+
   Future<int?> takeNotification() =>
       _channel.invokeMethod<int>('takeNotification');
 
