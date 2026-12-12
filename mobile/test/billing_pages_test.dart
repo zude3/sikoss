@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -14,7 +15,7 @@ import 'package:sikos/ui/billing/widgets/billing_pages.dart';
 import 'package:sikos/ui/billing/widgets/extension_page.dart';
 import 'package:sikos/ui/billing/widgets/payment_method_page.dart';
 import 'package:sikos/ui/billing/widgets/quote_page.dart';
-import 'package:sikos/ui/home/widgets/home_page.dart';
+import 'package:sikos/ui/home/widgets/sikos_shell.dart';
 
 BillingRepository mockBilling(MockClientHandler handler) {
   final api = ApiService(
@@ -53,6 +54,11 @@ void main() {
   testWidgets('pintasan dan tab Tagihan terhubung dari aplikasi', (
     tester,
   ) async {
+    const device = MethodChannel('id.sikos.sikos/device');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(device, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(device, null));
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     var listsLoaded = 0;
@@ -75,10 +81,17 @@ void main() {
           await tester.tap(entry);
           await tester.pumpAndSettle();
           expect(find.text('Tagihan sewa'), findsOneWidget);
-          await tester.pageBack();
+          await tester.tap(
+            find.descendant(
+              of: find.byType(NavigationBar),
+              matching: find.text('Beranda'),
+            ),
+          );
           await tester.pumpAndSettle();
         }
         expect(listsLoaded, 2);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
       },
       () => MockClient((request) async {
         switch (request.url.path) {
@@ -88,6 +101,7 @@ void main() {
               200,
             );
           case '/api/catalog/properties':
+          case '/api/notifications':
             return http.Response('[]', 200);
           case '/api/bills':
             listsLoaded++;

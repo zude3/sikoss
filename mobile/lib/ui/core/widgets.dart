@@ -124,7 +124,7 @@ class Panel extends StatelessWidget {
       borderRadius: BorderRadius.circular(16),
       border: Border.all(color: color == Colors.white ? border : color),
     ),
-    child: child,
+    child: Material(type: MaterialType.transparency, child: child),
   );
 }
 
