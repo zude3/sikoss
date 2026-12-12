@@ -146,7 +146,13 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
       title: tab == 0
           ? const Brand()
           : Text(
-              ['Beranda', 'Pencarian', 'Daftar booking', 'Daftar tagihan'][tab],
+              [
+                'Beranda',
+                'Pencarian',
+                'Daftar booking',
+                'Daftar tagihan',
+                'Komplain',
+              ][tab],
             ),
       actions: [
         ListenableBuilder(
@@ -202,7 +208,12 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
         reviews: reviews,
       ),
       2 => BookingListPage(repository: bookings, onSearch: () => select(1)),
-      _ => BillingListPage(repository: billing),
+      3 => BillingListPage(repository: billing),
+      _ => ComplaintListPage(
+        repository: complaints,
+        bookings: bookings,
+        embedded: true,
+      ),
     },
     bottomNavigationBar: NavigationBar(
       selectedIndex: tab,
@@ -223,6 +234,10 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
         NavigationDestination(
           icon: Glyph('2321f', color: primary),
           label: 'Tagihan',
+        ),
+        NavigationDestination(
+          icon: Glyph('3de73', color: primary),
+          label: 'Komplain',
         ),
       ],
     ),

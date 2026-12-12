@@ -10,6 +10,7 @@ import '../../../data/services/device_service.dart';
 import '../../../domain/models/record.dart';
 import '../../catalog/view_models/catalog_view_model.dart'
     show CatalogLocationIssue, currentPosition;
+import '../../core/photo_field.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../view_models/booking_view_models.dart';
@@ -625,6 +626,7 @@ class _BookingDetailPageState extends State<BookingDetailPage> {
       retry: vm.load,
       builder: (booking) {
         final status = booking.text('status');
+        final complaints = booking.records('complaints');
         return RefreshIndicator(
           onRefresh: () async {
             await vm.load();
@@ -675,6 +677,85 @@ class _BookingDetailPageState extends State<BookingDetailPage> {
                   ],
                 ),
               ),
+              if (complaints.isNotEmpty) ...[
+                const SizedBox(height: 15),
+                const Text(
+                  'Komplain booking',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                for (final complaint in complaints)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Panel(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            complaint.text('category'),
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(complaint.text('description')),
+                          const SizedBox(height: 8),
+                          StatusBadge(complaint.text('status')),
+                          if (complaint.records('photos').isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            GridView.count(
+                              crossAxisCount: 3,
+                              mainAxisSpacing: 8,
+                              crossAxisSpacing: 8,
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              childAspectRatio: 1,
+                              children: [
+                                for (final (index, image)
+                                    in complaint.records('photos').indexed)
+                                  FutureBuilder(
+                                    future: widget.repository.complaintPhoto(
+                                      complaint.id,
+                                      image.id,
+                                    ),
+                                    builder: (context, snapshot) {
+                                      if (!snapshot.hasData) {
+                                        return const Panel(
+                                          child: Center(
+                                            child: CircularProgressIndicator(),
+                                          ),
+                                        );
+                                      }
+                                      return Material(
+                                        clipBehavior: Clip.antiAlias,
+                                        borderRadius: BorderRadius.circular(10),
+                                        child: InkWell(
+                                          onTap: () => openPhoto(
+                                            context,
+                                            'Foto komplain ${index + 1}',
+                                            widget.repository.complaintPhoto(
+                                              complaint.id,
+                                              image.id,
+                                            ),
+                                          ),
+                                          child: Image.memory(
+                                            snapshot.data!,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, _, _) =>
+                                                const Icon(
+                                                  Icons.broken_image_outlined,
+                                                ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
               const SizedBox(height: 15),
               const Text(
                 'Riwayat status',

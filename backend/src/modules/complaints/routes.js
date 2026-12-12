@@ -137,6 +137,17 @@ export function complaintRoutes(db, cfg, currentDate) {
     });
     res.sendStatus(204);
   });
+  router.post('/:id/not-resolved', async (req, res) => {
+    const reason = text(req.body?.reason, 'Alasan', 200, 5);
+    await transaction(db, async conn => {
+      const complaint = await owned(conn, id(req.params.id), req.user.id, true);
+      if (complaint.status !== 'ready') throw conflict('Komplain tidak sedang menunggu konfirmasi.');
+      await sql(conn, `UPDATE komplain SET status='diproses',process_after=${secondsFromNowSql} WHERE id=?`,
+        [cfg.delay, complaint.id]);
+      await event(conn, complaint, 'processing', 'Penyewa melaporkan perbaikan belum tuntas: ' + reason);
+    });
+    res.sendStatus(204);
+  });
   return router;
 }
 

@@ -185,7 +185,16 @@ export function bookingRoutes(db, cfg) {
     const current = today(cfg.timeZone);
     const active = activeLease(booking.stored_status, booking.starts_on, booking.ends_on, current);
     const next = active ? await currentExtension(db, req.user.id, booking.id) : null;
-    res.json({ ...response(booking, current), can_extend: active && next === null, next_extension_id: next?.id ?? null });
+    const complaints = await sql(db, `SELECT c.id,c.deskripsi AS description,
+      COALESCE(c.kategori_detail,CASE c.kategori WHEN 'air' THEN 'Air & pipa' WHEN 'listrik' THEN 'Listrik & pencahayaan'
+      WHEN 'furnitur' THEN 'Perabot' WHEN 'kebersihan' THEN 'Kebersihan' ELSE 'Lainnya' END) AS category,
+      CASE c.status WHEN 'diterima' THEN 'received' WHEN 'diproses' THEN 'processing'
+      ELSE IF(c.dikonfirmasi=1,'done','ready') END AS status
+      FROM komplain c WHERE c.booking_id=? AND c.user_id=? ORDER BY c.id DESC`, [booking.id, req.user.id]);
+    for (const complaint of complaints) {
+      complaint.photos = await sql(db, 'SELECT id FROM komplain_foto WHERE komplain_id=? AND photo IS NOT NULL ORDER BY urutan,id', [complaint.id]);
+    }
+    res.json({ ...response(booking, current), can_extend: active && next === null, next_extension_id: next?.id ?? null, complaints });
   });
   router.post('/:id/extensions', async (req, res) => {
     const bookingId = id(req.params.id);

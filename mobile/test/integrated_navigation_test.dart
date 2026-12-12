@@ -78,10 +78,14 @@ void main() {
         expect(find.byType(BillingListPage), findsOneWidget);
         await tap(tab('Beranda'));
 
-        await tap(find.text('Komplain'));
+        await tap(find.text('Komplain').first);
         expect(find.byType(ComplaintListPage), findsOneWidget);
         await tester.pageBack();
         await tester.pumpAndSettle();
+
+        await tap(tab('Komplain'));
+        expect(find.byType(ComplaintListPage), findsOneWidget);
+        await tap(tab('Beranda'));
 
         await tap(find.text('Ulasan'));
         expect(find.byType(ReviewHomePage), findsOneWidget);

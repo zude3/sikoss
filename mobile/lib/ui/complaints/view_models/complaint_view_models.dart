@@ -21,6 +21,11 @@ class ComplaintDetailViewModel extends AsyncViewModel<RecordData> {
     return repository.get(id);
   });
 
+  Future<bool> reportNotResolved(String reason) => run(() async {
+    await repository.reportNotResolved(id, reason);
+    return repository.get(id);
+  });
+
   Future<bool> rate(int stars, String comment) => run(() async {
     await repository.rate(id, stars, comment);
     return repository.get(id);
