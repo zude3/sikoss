@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
@@ -7,6 +8,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../data/repositories/booking_repository.dart';
 import '../../../data/repositories/catalog_repository.dart';
 import '../../../data/repositories/review_repository.dart';
+import '../../../data/services/device_service.dart';
+import '../../../data/services/property_links.dart';
 import '../../../domain/models/record.dart';
 import '../../booking/widgets/booking_pages.dart';
 import '../../core/async_view_model.dart';
@@ -397,11 +400,62 @@ class _PropertyPageState extends State<PropertyPage> {
     super.dispose();
   }
 
+  Future<void> _shareProperty(RecordData property) async {
+    final name = property.text('name');
+    final address = property.text('address');
+    final lat = property.decimal('lat');
+    final lng = property.decimal('lng');
+    final mapQuery = lat != null && lng != null ? '$lat,$lng' : address;
+    final mapUrl = Uri.https('www.google.com', '/maps/search/', {
+      'api': '1',
+      'query': mapQuery,
+    });
+    final listing = PropertyLinks.listing(property.id);
+    final text = [
+      name,
+      if (property.has('price'))
+        'Harga mulai ${rupiah(property.number('price'))} per bulan',
+      address,
+      if (listing != null) 'Lihat di SiKos: $listing',
+      if (mapQuery.isNotEmpty) 'Peta: $mapUrl',
+    ].where((line) => line.isNotEmpty).join('\n');
+
+    try {
+      await DeviceService().shareText(title: name, text: text);
+    } on MissingPluginException {
+      await _copyShareText(text);
+    } on PlatformException {
+      await _copyShareText(text);
+    }
+  }
+
+  Future<void> _copyShareText(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) showMessage(context, 'Info kos disalin.');
+    } on PlatformException {
+      if (mounted) showMessage(context, 'Info kos belum bisa dibagikan.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: const Text('Detail kos'),
       actions: [
+        ListenableBuilder(
+          listenable: vm,
+          builder: (context, _) {
+            final property = vm.value;
+            return IconButton(
+              tooltip: 'Bagikan info kos',
+              onPressed: property == null
+                  ? null
+                  : () => _shareProperty(property),
+              icon: const Icon(Icons.share_outlined, color: primary),
+            );
+          },
+        ),
         ListenableBuilder(
           listenable: vm,
           builder: (context, _) => IconButton(

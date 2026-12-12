@@ -18,10 +18,23 @@ class MainActivity : FlutterActivity() {
     private val notificationChannel = "sikos_updates"
     private val notificationIdExtra = "id.sikos.sikos.NOTIFICATION_ID"
     private var deviceChannel: MethodChannel? = null
+    private var linkChannel: MethodChannel? = null
+    private var pendingLink: String? = null
+
+    private fun receiveLink(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme != "https" && uri.scheme != "http") return
+        // Android App Links verify both schemes. Use HTTPS for routing either one.
+        pendingLink = uri.buildUpon().scheme("https").build().toString()
+        intent.data = null
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        receiveLink(intent)
+        if (pendingLink != null) linkChannel?.invokeMethod("propertyLinkReceived", null)
         if (intent.hasExtra(notificationIdExtra)) {
             deviceChannel?.invokeMethod("notificationOpened", null)
         }
@@ -29,6 +42,17 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        receiveLink(intent)
+        linkChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "id.sikos.sikos/links")
+        linkChannel?.setMethodCallHandler { call, result ->
+            if (call.method == "takeLink") {
+                val link = pendingLink
+                pendingLink = null
+                result.success(link)
+            } else {
+                result.notImplemented()
+            }
+        }
         val notifications = getSystemService(NotificationManager::class.java)
         notifications.createNotificationChannel(NotificationChannel(
             notificationChannel, "Pembaruan SiKos", NotificationManager.IMPORTANCE_DEFAULT
@@ -60,6 +84,24 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         } catch (_: ActivityNotFoundException) {
                             result.error("NO_CALENDAR", "Kalender tidak tersedia.", null)
+                        }
+                    }
+                    "shareText" -> {
+                        val text = call.argument<String>("text")
+                        if (text.isNullOrBlank()) {
+                            result.error("EMPTY_SHARE", "Info kos belum tersedia.", null)
+                            return@setMethodCallHandler
+                        }
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            call.argument<String>("title")?.let { putExtra(Intent.EXTRA_TITLE, it) }
+                        }
+                        try {
+                            startActivity(Intent.createChooser(send, null))
+                            result.success(null)
+                        } catch (_: ActivityNotFoundException) {
+                            result.error("NO_SHARE_TARGET", "Menu berbagi tidak tersedia.", null)
                         }
                     }
                     "enableNotifications" -> {
