@@ -7,6 +7,9 @@ import 'package:http/testing.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:sikos/data/repositories/billing_repository.dart';
 import 'package:sikos/data/services/api_service.dart';
+import 'package:sikos/domain/models/record.dart';
+import 'package:sikos/ui/billing/receipt_pdf.dart';
+import 'package:sikos/ui/billing/widgets/billing_pages.dart';
 import 'package:sikos/ui/billing/widgets/extension_page.dart';
 import 'package:sikos/ui/billing/widgets/quote_page.dart';
 
@@ -22,6 +25,53 @@ BillingRepository mockBilling(MockClientHandler handler) {
 
 void main() {
   setUpAll(() => initializeDateFormatting('id_ID'));
+
+  const paidBill = {
+    'id': 1,
+    'status': 'paid',
+    'starts_on': '2026-12-01',
+    'ends_on': '2027-01-01',
+    'due_on': '2026-12-05',
+    'paid_at': '2026-12-06',
+    'property_name': 'Kos Dahlia',
+    'room_type': 'STD',
+    'amount': 100000,
+    'late_fee': 1000,
+    'late_days': 1,
+    'total_due': 101000,
+  };
+
+  test('kuitansi membuat dokumen PDF dengan data tagihan', () async {
+    final bytes = await buildReceipt(const RecordData(paidBill), 'Penyewa');
+    expect(ascii.decode(bytes.take(4).toList()), '%PDF');
+    expect(receiptNumber(1), 'KWT-0001');
+  });
+
+  for (final status in ['paid', 'unpaid']) {
+    testWidgets('tombol kuitansi sesuai status $status', (tester) async {
+      final repository = mockBilling((request) async {
+        expect(request.url.path, '/api/bills/1');
+        return http.Response(jsonEncode({...paidBill, 'status': status}), 200);
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BillingDetailPage(
+            repository: repository,
+            id: 1,
+            tenantName: 'Penyewa',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Lihat kuitansi'),
+        status == 'paid' ? findsOneWidget : findsNothing,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('perpanjangan menolak alasan kurang dari 10 karakter', (
     tester,

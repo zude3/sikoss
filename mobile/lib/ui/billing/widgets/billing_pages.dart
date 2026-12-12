@@ -12,12 +12,18 @@ import '../billing_amounts.dart';
 import '../view_models/billing_view_models.dart';
 import 'extension_page.dart';
 import 'quote_page.dart';
+import 'receipt_page.dart';
 
 String invoiceCode(int id) => 'INV-${id.toString().padLeft(4, '0')}';
 
 class BillingListPage extends StatefulWidget {
-  const BillingListPage({super.key, required this.repository});
+  const BillingListPage({
+    super.key,
+    required this.repository,
+    required this.tenantName,
+  });
   final BillingRepository repository;
+  final String tenantName;
   @override
   State<BillingListPage> createState() => _BillingListPageState();
 }
@@ -36,8 +42,11 @@ class _BillingListPageState extends State<BillingListPage> {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) =>
-            BillingDetailPage(repository: widget.repository, id: bill.id),
+        builder: (_) => BillingDetailPage(
+          repository: widget.repository,
+          id: bill.id,
+          tenantName: widget.tenantName,
+        ),
       ),
     );
     if (mounted) await vm.load();
@@ -217,9 +226,11 @@ class BillingDetailPage extends StatefulWidget {
     super.key,
     required this.repository,
     required this.id,
+    required this.tenantName,
   });
   final BillingRepository repository;
   final int id;
+  final String tenantName;
   @override
   State<BillingDetailPage> createState() => _BillingDetailPageState();
 }
@@ -461,6 +472,19 @@ class _BillingDetailPageState extends State<BillingDetailPage> {
                           );
                           if (mounted && changed == true) await vm.load();
                         },
+                ),
+              if (status == 'paid')
+                SikosButton(
+                  'Lihat kuitansi',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ReceiptPage(
+                        bill: bill,
+                        tenantName: widget.tenantName,
+                      ),
+                    ),
+                  ),
                 ),
             ],
           ),
