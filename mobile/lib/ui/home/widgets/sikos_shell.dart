@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -44,9 +42,7 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
     NotificationRepository(widget.auth.service),
   );
   final device = DeviceService();
-  Timer? timer;
   int tab = 0;
-  bool foreground = true;
   @override
   void initState() {
     super.initState();
@@ -56,21 +52,16 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) openDeviceAlert();
     });
-    timer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (foreground) inbox.load();
-    });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    foreground = state == AppLifecycleState.resumed;
-    if (foreground) inbox.load();
+    if (state == AppLifecycleState.resumed) inbox.load();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    timer?.cancel();
     device.onNotificationOpened(null);
     inbox.dispose();
     super.dispose();
