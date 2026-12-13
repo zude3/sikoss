@@ -16,6 +16,7 @@ import { deviceRoutes } from './modules/devices/routes.js';
 
 export function createApp(db, cfg) {
   const app = express();
+  app.set('trust proxy', 1);
   const currentDate = () => today(cfg.timeZone);
   app.disable('x-powered-by');
   app.use(helmet());
