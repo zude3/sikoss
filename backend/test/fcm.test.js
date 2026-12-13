@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { FCM_MAX_ATTEMPTS, processFcmOutbox } from '../src/modules/fcm/worker.js';
 import { notify } from '../src/modules/notifications/routes.js';
 import { addDays, today } from '../src/modules/booking/calendar.js';
 import { refreshBilling } from '../src/modules/billing/routes.js';
+
+const retryMigration = readFileSync(new URL('../migrations/071_fcm_retry_devices.sql', import.meta.url), 'utf8');
 
 function fixture() {
   const database = new DatabaseSync(':memory:');
@@ -39,6 +42,7 @@ function fixture() {
   `);
   database.prepare(`INSERT INTO notifications VALUES (10,1,'complaints',7,'Komplain diproses','Pembaruan','complaint:22',CURRENT_TIMESTAMP)`).run();
   database.prepare(`INSERT INTO fcm_outbox VALUES (3,10,'pending',0,CURRENT_TIMESTAMP,NULL,NULL,CURRENT_TIMESTAMP,NULL)`).run();
+  database.exec(retryMigration);
   const connection = {
     async query(statement) {
       if (/SET TRANSACTION/.test(statement)) return;
@@ -319,4 +323,156 @@ test('FCM worker is disabled without Firebase sending', async () => {
 
   assert.equal(await processFcmOutbox(pool, { fcmEnabled: false }, sender), 0);
   assert.equal(invoked, false);
+});
+
+function bookingRetryFixture(t) {
+  const { database, pool } = fixture();
+  t.after(() => database.close());
+  database.prepare("UPDATE notifications SET module='booking' WHERE id=10").run();
+  database.exec(`
+    INSERT INTO fcm_devices VALUES
+      (1,1,'received-token','android',NULL),
+      (2,1,'retry-token','android',NULL);
+  `);
+  const readJob = database.prepare('SELECT status,attempts,retry_device_ids FROM fcm_outbox WHERE id=3');
+  const makeDue = database.prepare('UPDATE fcm_outbox SET next_attempt_at=CURRENT_TIMESTAMP WHERE id=3');
+  return { database, pool, readJob, makeDue };
+}
+
+function retryableFailure() {
+  return { success: false, error: { code: 'messaging/server-unavailable' } };
+}
+
+test('an existing booking outbox retries only the device that failed temporarily', async t => {
+  const { database, pool, readJob, makeDue } = bookingRetryFixture(t);
+  database.prepare("INSERT INTO fcm_devices VALUES (3,1,'invalid-token','android',NULL)").run();
+  const deliveries = [];
+  const sender = {
+    async sendEachForMulticast({ tokens }) {
+      deliveries.push(tokens);
+      if (deliveries.length > 1) {
+        return { failureCount: 0, responses: tokens.map(() => ({ success: true })) };
+      }
+      const responses = tokens.map(token => {
+        if (token === 'invalid-token') {
+          return { success: false, error: { code: 'messaging/registration-token-not-registered' } };
+        }
+        return token === 'retry-token' ? retryableFailure() : { success: true };
+      });
+      return { failureCount: 2, responses };
+    },
+  };
+
+  assert.equal(readJob.get().retry_device_ids, null);
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.deepEqual([...deliveries[0]].sort(), ['invalid-token', 'received-token', 'retry-token']);
+  assert.equal(readJob.get().status, 'pending');
+  assert.deepEqual(JSON.parse(readJob.get().retry_device_ids), [2]);
+  assert.equal(database.prepare('SELECT id FROM fcm_devices WHERE id=3').get(), undefined);
+
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 0);
+  makeDue.run();
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.deepEqual(deliveries[1], ['retry-token']);
+  const sent = readJob.get();
+  assert.equal(sent.status, 'sent');
+  assert.equal(sent.attempts, 2);
+  assert.equal(sent.retry_device_ids, null);
+});
+
+test('a total provider failure during retry keeps the previously narrowed recipient list', async t => {
+  const { pool, readJob, makeDue } = bookingRetryFixture(t);
+  const deliveries = [];
+  const sender = {
+    async sendEachForMulticast({ tokens }) {
+      deliveries.push(tokens);
+      if (deliveries.length === 1) {
+        return {
+          failureCount: 1,
+          responses: tokens.map(token => token === 'retry-token' ? retryableFailure() : { success: true }),
+        };
+      }
+      if (deliveries.length === 2) throw new Error('Firebase tidak dapat dijangkau');
+      return { failureCount: 0, responses: tokens.map(() => ({ success: true })) };
+    },
+  };
+
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  makeDue.run();
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  assert.equal(readJob.get().status, 'pending');
+  assert.deepEqual(JSON.parse(readJob.get().retry_device_ids), [2]);
+  makeDue.run();
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  assert.deepEqual(deliveries.slice(1), [['retry-token'], ['retry-token']]);
+  assert.equal(readJob.get().status, 'sent');
+});
+
+test('a retry skips a device that moved to another tenant and a newly registered device', async t => {
+  const { database, pool, readJob, makeDue } = bookingRetryFixture(t);
+  const deliveries = [];
+  const sender = {
+    async sendEachForMulticast({ tokens }) {
+      deliveries.push(tokens);
+      return {
+        failureCount: 1,
+        responses: tokens.map(token => token === 'retry-token' ? retryableFailure() : { success: true }),
+      };
+    },
+  };
+
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  assert.deepEqual(JSON.parse(readJob.get().retry_device_ids), [2]);
+  database.prepare('UPDATE fcm_devices SET user_id=2 WHERE id=2').run();
+  database.prepare("INSERT INTO fcm_devices VALUES (3,1,'new-token','android',NULL)").run();
+  makeDue.run();
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.equal(deliveries.length, 1);
+  assert.equal(readJob.get().status, 'sent');
+  assert.equal(readJob.get().retry_device_ids, null);
+});
+
+test('an invalid-token response does not delete a registration that moved during delivery', async t => {
+  const { database, pool, readJob } = bookingRetryFixture(t);
+  const sender = {
+    async sendEachForMulticast({ tokens }) {
+      database.prepare('UPDATE fcm_devices SET user_id=2 WHERE id=2').run();
+      return {
+        failureCount: 1,
+        responses: tokens.map(token => token === 'retry-token'
+          ? { success: false, error: { code: 'messaging/invalid-registration-token' } }
+          : { success: true }),
+      };
+    },
+  };
+
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.equal(database.prepare('SELECT user_id FROM fcm_devices WHERE id=2').get().user_id, 2);
+  assert.equal(readJob.get().status, 'sent');
+});
+
+test('a partial billing push is skipped on retry when the bill is paid meanwhile', async t => {
+  const { database, pool } = billingFixture('bill-due:17', 'belum_bayar', 3);
+  t.after(() => database.close());
+  database.prepare("INSERT INTO fcm_devices VALUES (3,1,'billing-retry','android',NULL)").run();
+  let deliveries = 0;
+  const sender = {
+    async sendEachForMulticast({ tokens }) {
+      deliveries++;
+      return {
+        failureCount: 1,
+        responses: tokens.map(token => token === 'billing-retry' ? retryableFailure() : { success: true }),
+      };
+    },
+  };
+
+  await processFcmOutbox(pool, billingConfig, sender);
+  database.prepare("UPDATE tagihan SET status='lunas' WHERE id=17").run();
+  database.prepare('UPDATE fcm_outbox SET next_attempt_at=CURRENT_TIMESTAMP WHERE id=3').run();
+  assert.equal(await processFcmOutbox(pool, billingConfig, sender), 1);
+  assert.equal(deliveries, 1);
+  const job = database.prepare('SELECT status,last_error_code,retry_device_ids FROM fcm_outbox WHERE id=3').get();
+  assert.equal(job.status, 'failed');
+  assert.equal(job.last_error_code, 'billing/reminder-skipped');
+  assert.equal(job.retry_device_ids, null);
 });
