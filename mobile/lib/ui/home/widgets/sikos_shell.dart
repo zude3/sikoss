@@ -22,7 +22,7 @@ import '../../core/widgets.dart';
 import '../../notifications/view_models/inbox_view_model.dart';
 import '../../notifications/widgets/inbox_page.dart';
 import '../../reviews/widgets/review_home_page.dart';
-import '../../reviews/widgets/review_pages.dart';
+import '../../reviews/widgets/review_reminder_page.dart';
 
 class SiKosShell extends StatefulWidget {
   const SiKosShell(this.auth, {super.key, this.push});
@@ -108,7 +108,16 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
           ),
         );
       case 'reviews':
-        push(ReviewsPage(repository: reviews, bookings: bookings));
+        Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => ReviewReminderPage(
+              repository: reviews,
+              bookings: bookings,
+              bookingId: id,
+            ),
+          ),
+        );
     }
   }
 

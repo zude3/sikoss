@@ -123,3 +123,23 @@ test('FCM worker is disabled without Firebase sending', async () => {
   assert.equal(await processFcmOutbox(pool, { fcmEnabled: false }, sender), 0);
   assert.equal(invoked, false);
 });
+
+test('a successful device is not retried when the other token is expired', async t => {
+  const { database, pool } = fixture();
+  t.after(() => database.close());
+  database.exec(`INSERT INTO fcm_devices VALUES
+    (1,1,'valid-token','android',NULL),(2,1,'expired-token','android',NULL)`);
+  let sends = 0;
+  const sender = { async sendEachForMulticast() {
+    sends++;
+    return { failureCount: 1, responses: [
+      { success: true },
+      { success: false, error: { code: 'messaging/registration-token-not-registered' } },
+    ] };
+  } };
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  assert.equal(sends, 1);
+  assert.equal(database.prepare('SELECT status FROM fcm_outbox WHERE id=3').get().status, 'sent');
+  assert.equal(database.prepare('SELECT COUNT(*) AS total FROM fcm_devices').get().total, 1);
+});

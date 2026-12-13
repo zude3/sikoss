@@ -13,6 +13,7 @@ import 'package:sikos/data/services/api_service.dart';
 import 'package:sikos/main.dart';
 import 'package:sikos/ui/reviews/widgets/review_home_page.dart';
 import 'package:sikos/ui/reviews/widgets/review_pages.dart';
+import 'package:sikos/ui/reviews/widgets/review_reminder_page.dart';
 
 void main() {
   setUpAll(() => initializeDateFormatting('id_ID'));
@@ -315,7 +316,7 @@ void main() {
     },
   );
 
-  testWidgets('existing review notifications still open my reviews directly', (
+  testWidgets('review inbox notifications open the matching review form', (
     tester,
   ) async {
     const device = MethodChannel('id.sikos.sikos/device');
@@ -334,7 +335,8 @@ void main() {
         await tester.tap(find.text('Ceritakan pengalamanmu'));
         await tester.pumpAndSettle();
         expect(read, isTrue);
-        expect(find.byType(ReviewsPage), findsOneWidget);
+        expect(find.byType(ReviewReminderPage), findsOneWidget);
+        expect(find.byType(ReviewFormPage), findsOneWidget);
         expect(find.byType(ReviewHomePage), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -368,8 +370,11 @@ void main() {
             read = true;
             return http.Response('', 204);
           case '/api/reviews/mine':
-          case '/api/bookings':
             return json([]);
+          case '/api/bookings':
+            return json([
+              {'id': 2, 'property_name': 'Kos Dahlia', 'ends_on': '2026-12-01'},
+            ]);
           default:
             throw StateError('Unexpected API request: ${request.url}');
         }

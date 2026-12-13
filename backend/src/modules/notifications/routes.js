@@ -5,7 +5,7 @@ import { one, sql } from '../../db/index.js';
 export async function notify(db, userId, module, entityId, title, message, key = null) {
   await sql(db, 'INSERT INTO notifications (user_id,module,entity_id,title,message,event_key,created_at) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE id=id',
     [userId, module, entityId, title, message, key]);
-  if (module !== 'complaints') return;
+  if (!['complaints', 'reviews'].includes(module)) return;
   const notification = await one(db, `SELECT id FROM notifications
     WHERE user_id=? AND module=? AND entity_id=? AND
       ((? IS NULL AND event_key IS NULL) OR event_key=?)

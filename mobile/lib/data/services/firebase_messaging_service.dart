@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/complaint_push_target.dart';
+import '../models/review_push_target.dart';
 import 'device_service.dart';
 
 @pragma('vm:entry-point')
@@ -23,6 +24,7 @@ class FirebaseMessagingService {
   final FirebaseMessaging _messaging;
   final DeviceService _device;
   final _openedMessages = StreamController<ComplaintPushTarget>.broadcast();
+  final _openedReviews = StreamController<ReviewPushTarget>.broadcast();
   final _registrationMessages = StreamController<String>.broadcast();
   final _unregistrationMessages = StreamController<String>.broadcast();
   StreamSubscription<RemoteMessage>? _foregroundSubscription;
@@ -33,6 +35,7 @@ class FirebaseMessagingService {
   bool _started = false;
 
   Stream<ComplaintPushTarget> get openedMessages => _openedMessages.stream;
+  Stream<ReviewPushTarget> get reviewOpenedMessages => _openedReviews.stream;
   Stream<String> get registrations => _registrationMessages.stream;
   Stream<String> get unregistrations => _unregistrationMessages.stream;
   String? get currentRegistrationToken => _currentRegistrationToken;
@@ -71,13 +74,10 @@ class FirebaseMessagingService {
     // Compatibility: Firebase Messaging 17 exposes the FCM registration
     // token through getToken/onTokenRefresh for Firebase Admin targeting.
     // ignore: deprecated_member_use
-    _tokenRefreshSubscription = _messaging.onTokenRefresh.listen(
-      (token) {
-        _currentRegistrationToken = token;
-        _registrationMessages.add(token);
-      },
-      onError: _reportStreamError,
-    );
+    _tokenRefreshSubscription = _messaging.onTokenRefresh.listen((token) {
+      _currentRegistrationToken = token;
+      _registrationMessages.add(token);
+    }, onError: _reportStreamError);
     _unregisteredSubscription = _messaging.onUnregistered.listen((
       installationId,
     ) {
@@ -102,21 +102,25 @@ class FirebaseMessagingService {
     await _tokenRefreshSubscription?.cancel();
     await _unregisteredSubscription?.cancel();
     await _openedMessages.close();
+    await _openedReviews.close();
     await _registrationMessages.close();
     await _unregistrationMessages.close();
   }
 
   Future<void> _showForeground(RemoteMessage message) async {
-    final target = ComplaintPushTarget.fromData(message.data);
-    final notificationId = target?.notificationId;
+    final notificationId = message.data['module'] == 'reviews'
+        ? ReviewPushTarget.fromData(message.data)?.notificationId
+        : ComplaintPushTarget.fromData(message.data)?.notificationId;
     final title = message.notification?.title;
     final body = message.notification?.body;
     if (notificationId == null && (title == null || body == null)) {
       _reportInvalidMessage(message);
       return;
     }
-    final displayId = notificationId ??
-        (message.messageId?.hashCode.abs() ?? DateTime.now().millisecondsSinceEpoch & 0x7fffffff);
+    final displayId =
+        notificationId ??
+        (message.messageId?.hashCode.abs() ??
+            DateTime.now().millisecondsSinceEpoch & 0x7fffffff);
     await _device.showNotification(
       displayId,
       title ?? 'Pembaruan SiKos',
@@ -125,6 +129,15 @@ class FirebaseMessagingService {
   }
 
   void _emitOpenedMessage(RemoteMessage message) {
+    if (message.data['module'] == 'reviews') {
+      final target = ReviewPushTarget.fromData(message.data);
+      if (target == null) {
+        _reportInvalidMessage(message);
+        return;
+      }
+      _openedReviews.add(target);
+      return;
+    }
     if (message.data['module'] != 'complaints') return;
     final target = ComplaintPushTarget.fromData(message.data);
     if (target == null) {
@@ -138,7 +151,7 @@ class FirebaseMessagingService {
     FlutterError.reportError(
       FlutterErrorDetails(
         exception: const FormatException(
-          'Payload FCM komplain tidak memiliki module atau ID yang valid.',
+          'Payload FCM tidak memiliki module atau ID yang valid.',
         ),
         library: 'sikos notifications',
         context: ErrorDescription(

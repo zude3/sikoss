@@ -139,9 +139,11 @@ export async function remindReviews(db, current) {
   const bookings = await sql(db, `SELECT b.id,b.user_id,p.nama AS name FROM booking b JOIN kamar r ON r.id=b.kamar_id
     JOIN kos p ON p.id=r.kos_id WHERE b.status IN ('disetujui','selesai') AND b.tgl_selesai<=?
     AND NOT EXISTS (SELECT 1 FROM ulasan v WHERE v.booking_id=b.id)
-    AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id=b.user_id AND n.event_key=CONCAT('review:',b.id)) ORDER BY b.id LIMIT 100`, [current]);
+    AND NOT EXISTS (SELECT 1 FROM notifications n JOIN fcm_outbox o ON o.notification_id=n.id
+      WHERE n.user_id=b.user_id AND n.event_key=CONCAT('review:',b.id)) ORDER BY b.id LIMIT 100`, [current]);
   for (const booking of bookings) {
-    await notify(db, booking.user_id, 'reviews', booking.id, 'Ceritakan pengalamanmu',
-      'Masa sewa ' + booking.name + ' berakhir. Kamu bisa mengirim ulasan.', 'review:' + booking.id);
+    // Store the inbox reminder and its push job together; an interrupted run can retry safely.
+    await transaction(db, conn => notify(conn, booking.user_id, 'reviews', booking.id, 'Ceritakan pengalamanmu',
+      'Masa sewa ' + booking.name + ' berakhir. Bagikan pengalamanmu melalui ulasan.', 'review:' + booking.id));
   }
 }

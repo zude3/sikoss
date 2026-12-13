@@ -18,3 +18,5 @@ coverage/
 /Paket-Commit-SiKos-Aiven.zip
 /.github/modernize/
 docs/
+/backend/secrets/
+**/*service-account*.json
