@@ -44,6 +44,9 @@ class DeviceService {
   Future<int?> takeNotification() =>
       _channel.invokeMethod<int>('takeNotification');
 
+  Future<int?> takeBillingNotification() =>
+      _channel.invokeMethod<int>('takeBillingNotification');
+
   void onNotificationOpened(Future<void> Function()? callback) {
     _channel.setMethodCallHandler(
       callback == null
@@ -54,13 +57,19 @@ class DeviceService {
     );
   }
 
-  Future<void> showNotification(int id, String title, String body) async {
+  Future<void> showNotification(
+    int id,
+    String title,
+    String body, {
+    int? billId,
+  }) async {
     if (!_shownNotificationIds.add(id)) return;
     try {
       await _channel.invokeMethod<void>('notification', {
         'id': id,
         'title': title,
         'body': body,
+        'billId': ?billId,
       });
     } on PlatformException {
       _shownNotificationIds.remove(id);

@@ -114,6 +114,12 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
 
   Future<void> openDeviceAlert() async {
     try {
+      final billId = await device.takeBillingNotification();
+      if (!mounted) return;
+      if (billId != null) {
+        openAlert(RecordData({'module': 'billing', 'entity_id': billId}));
+        return;
+      }
       final id = await device.takeNotification();
       if (!mounted || id == null) return;
       final entry = await inbox.repository.get(id);

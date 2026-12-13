@@ -232,6 +232,7 @@ void main() {
           '/api/bookings/9',
           BookingDetailPage,
         ),
+        PushModule.billing => ('billId', '/api/bills/9', BillingDetailPage),
       };
       final requests = <String>[];
       final property = {
@@ -266,6 +267,7 @@ void main() {
             PropertyPage,
             ComplaintDetailPage,
             BookingDetailPage,
+            BillingDetailPage,
           ]) {
             if (otherPage != detailPage) {
               expect(find.byType(otherPage), findsNothing);
@@ -295,6 +297,15 @@ void main() {
             '/api/catalog/properties' => [property],
             '/api/catalog/properties/9' => property,
             '/api/complaints/9' => {'id': 9, 'status': 'done'},
+            '/api/bills/9' => {
+              'id': 9,
+              'status': 'paid',
+              'property_name': 'Kos Dahlia',
+              'starts_on': '2026-12-12',
+              'ends_on': '2027-01-12',
+              'due_on': '2026-12-12',
+              'amount': 900000,
+            },
             '/api/bookings/9' => {
               'id': 9,
               'status': 'approved',

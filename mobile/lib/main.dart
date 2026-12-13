@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'data/models/push_target.dart';
+import 'data/repositories/billing_repository.dart';
 import 'data/repositories/booking_repository.dart';
 import 'data/repositories/auth_repository.dart';
 import 'data/repositories/catalog_repository.dart';
@@ -17,6 +18,7 @@ import 'data/services/firebase_messaging_service.dart';
 import 'data/services/property_links.dart';
 import 'firebase_options.dart';
 import 'ui/auth/widgets/login_page.dart';
+import 'ui/billing/widgets/billing_pages.dart';
 import 'ui/booking/widgets/booking_pages.dart';
 import 'ui/catalog/widgets/catalog_pages.dart';
 import 'ui/complaints/widgets/complaint_pages.dart';
@@ -188,6 +190,7 @@ class _SiKosAppState extends State<SiKosApp> {
 
   Future<void> _openPush(PushTarget target, NavigatorState navigator) async {
     final user = auth.user;
+    if (user == null) return;
     final notifications = NotificationRepository(auth.service);
     var entityId = target.entityId;
     if (target.notificationId case final notificationId?) {
@@ -225,6 +228,16 @@ class _SiKosAppState extends State<SiKosApp> {
               repository: ComplaintRepository(auth.service),
               bookings: BookingRepository(auth.service),
               id: id,
+            ),
+          ),
+        );
+      case PushModule.billing:
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => BillingDetailPage(
+              repository: BillingRepository(auth.service),
+              id: id,
+              tenantName: user.text('name'),
             ),
           ),
         );

@@ -45,6 +45,17 @@ void main() {
     );
   });
 
+  test('parses a billing notification composed in Firebase Console', () {
+    final target = PushTarget.fromData({'module': 'billing', 'billId': '17'});
+    expect(target?.module, PushModule.billing);
+    expect(target?.entityId, 17);
+    expect(target?.notificationId, isNull);
+    expect(
+      PushTarget.fromData({'module': 'billing', 'billId': '4294967296'}),
+      isNull,
+    );
+  });
+
   test('rejects unrelated modules and invalid identifiers', () {
     expect(
       PushTarget.fromData({'module': 'billing', 'complaintId': '42'}),

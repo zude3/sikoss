@@ -86,6 +86,9 @@ class FirebaseMessagingService {
       if (token != null) _unregistrationMessages.add(token);
       _currentRegistrationToken = null;
     }, onError: _reportStreamError);
+    // Proses ketukan yang membuka aplikasi sebelum menunggu registrasi perangkat.
+    final initialMessage = await _messaging.getInitialMessage();
+    if (initialMessage != null) _emitOpenedMessage(initialMessage);
     try {
       await ensureRegistrationToken();
     } on FirebaseException {
@@ -93,8 +96,6 @@ class FirebaseMessagingService {
     } on PlatformException {
       // Reported by ensureRegistrationToken.
     }
-    final initialMessage = await _messaging.getInitialMessage();
-    if (initialMessage != null) _emitOpenedMessage(initialMessage);
   }
 
   Future<void> dispose() async {
@@ -136,6 +137,9 @@ class FirebaseMessagingService {
       displayId,
       title ?? 'Pembaruan SiKos',
       body ?? 'Ada pembaruan pada akun Anda.',
+      billId: notificationId == null && target?.module == PushModule.billing
+          ? target?.entityId
+          : null,
     );
   }
 

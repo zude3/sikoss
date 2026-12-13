@@ -1,4 +1,4 @@
-enum PushModule { catalog, complaints, booking }
+enum PushModule { catalog, complaints, booking, billing }
 
 class PushTarget {
   const PushTarget._(this.module, this.notificationId, this.entityId);
@@ -12,6 +12,7 @@ class PushTarget {
         'catalog' => PushModule.catalog,
         'complaints' => PushModule.complaints,
         'booking' => PushModule.booking,
+        'billing' => PushModule.billing,
         _ => null,
       };
 
@@ -23,6 +24,7 @@ class PushTarget {
       PushModule.catalog => data['propertyId'],
       PushModule.complaints => data['complaintId'],
       PushModule.booking => data['bookingId'],
+      PushModule.billing => data['billId'],
     });
     if (notificationId == null && entityId == null) return null;
     return PushTarget._(module, notificationId, entityId);
@@ -34,6 +36,6 @@ class PushTarget {
       String text => int.tryParse(text),
       _ => null,
     };
-    return id != null && id > 0 ? id : null;
+    return id != null && id > 0 && id <= 4294967295 ? id : null;
   }
 }
