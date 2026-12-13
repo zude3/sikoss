@@ -7,6 +7,7 @@ export function lateDays(dueOn, asOf) {
 
 export function lateFee(amount, dueOn, asOf, cfg) {
   const late_days = lateDays(dueOn, asOf);
+  // Denda dihitung dari tagihan pokok dan dibulatkan ke bawah dalam rupiah.
   const daily = Math.floor(amount * cfg.lateFeePercentPerDay * late_days / 100);
   const maximum = Math.floor(amount * cfg.lateFeeMaxPercent / 100);
   const late_fee = Math.min(daily, maximum);

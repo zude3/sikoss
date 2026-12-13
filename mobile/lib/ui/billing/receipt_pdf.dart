@@ -124,7 +124,7 @@ Future<Uint8List> buildReceipt(RecordData bill, String tenantName) {
   return pdf.save();
 }
 
-// Font bawaan PDF memakai karakter ASCII untuk isi kuitansi ini.
+// Ganti karakter di luar ASCII agar dapat ditampilkan oleh font bawaan kuitansi.
 String _ascii(String value) => value.isEmpty
     ? '-'
     : value.replaceAll(RegExp(r'[^ -~]', unicode: true), '?');
