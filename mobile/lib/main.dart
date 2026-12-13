@@ -18,6 +18,7 @@ import 'data/services/firebase_messaging_service.dart';
 import 'data/services/property_links.dart';
 import 'firebase_options.dart';
 import 'ui/auth/widgets/login_page.dart';
+import 'ui/booking/widgets/booking_pages.dart';
 import 'ui/catalog/widgets/catalog_pages.dart';
 import 'ui/complaints/widgets/complaint_pages.dart';
 import 'ui/core/theme.dart';
@@ -281,6 +282,15 @@ class _SiKosAppState extends State<SiKosApp> {
     switch (target.module) {
       case PushModule.catalog:
         _openProperty(navigator, id);
+      case PushModule.booking:
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => BookingDetailPage(
+              repository: BookingRepository(auth.service),
+              id: id,
+            ),
+          ),
+        );
       case PushModule.complaints:
         navigator.push(
           MaterialPageRoute<void>(

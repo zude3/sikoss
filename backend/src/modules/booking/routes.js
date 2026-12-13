@@ -46,7 +46,11 @@ async function event(db, booking, status, note, shouldNotify = true, versionIncr
   const entry = JSON.stringify({ at: timestamp, kind: status, note, ...details });
   await sql(db, "UPDATE booking_modul2 SET history=JSON_ARRAY_APPEND(history,'$',CAST(? AS JSON)),version=version+? WHERE booking_id=?",
     [entry, versionIncrement, booking.id]);
-  if (shouldNotify) await notify(db, booking.user_id, 'booking', booking.id, 'Booking ' + labels[status].toLowerCase(), note);
+  if (!shouldNotify) return;
+  const decided = status === 'approved' || status === 'rejected';
+  const subject = decided && booking.extension_of != null ? 'Perpanjangan sewa' : 'Booking';
+  await notify(db, booking.user_id, 'booking', booking.id, subject + ' ' + labels[status].toLowerCase(), note,
+    decided ? 'booking:' + booking.id + ':' + status : null, { push: decided });
 }
 
 async function owned(db, bookingId, userId, lock = false) {
@@ -262,7 +266,7 @@ export async function decideBooking(db, candidate, currentDate, onApproval) {
   return transaction(db, async conn => {
     const room = await one(conn, 'SELECT id,tersedia FROM kamar WHERE id=? FOR UPDATE', [candidate.type_id]);
     const booking = await one(conn, `SELECT b.id,b.user_id,b.kamar_id,b.tgl_mulai AS starts_on,b.tgl_selesai AS ends_on,
-      b.durasi_bulan AS months,m.monthly_price
+      b.durasi_bulan AS months,m.monthly_price,${extensionParent} AS extension_of
       FROM booking b JOIN booking_modul2 m ON m.booking_id=b.id
       WHERE b.id=? AND b.status='menunggu' AND m.decision_due_at<=UTC_TIMESTAMP(3) FOR UPDATE`, [candidate.id]);
     if (!booking || booking.kamar_id !== candidate.type_id) return;

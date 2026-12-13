@@ -84,19 +84,19 @@ export async function processFcmOutbox(db, cfg, sender = null) {
     }
 
     const tokens = devices.map(device => device.registration_id);
+    const booking = job.module === 'booking';
     try {
       const messaging = sender ?? getFcmMessaging();
       const response = await messaging.sendEachForMulticast({
         tokens,
         notification: {
           title: job.title,
-          body: job.module === 'reviews' ? job.message : 'Ada pembaruan pada komplain Anda.',
+          body: job.module === 'reviews' ? job.message
+            : booking ? 'Lihat hasil pengajuan di SiKos.' : 'Ada pembaruan pada komplain Anda.',
         },
         data: {
           module: String(job.module),
-          ...(job.module === 'reviews'
-            ? { bookingId: String(job.entity_id) }
-            : { complaintId: String(job.entity_id) }),
+          [booking || job.module === 'reviews' ? 'bookingId' : 'complaintId']: String(job.entity_id),
           notificationId: String(job.notification_id),
           eventKey: job.event_key ?? '',
         },
