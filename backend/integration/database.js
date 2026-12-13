@@ -116,8 +116,14 @@ try {
 
   const startsOn = addDays(current, 10);
   const formBooking = { type_id: room.insertId, starts_on: startsOn, months: 1 };
+  function bookingPushes(bookingId) {
+    return sql(db, `SELECT n.user_id,n.title,o.status FROM fcm_outbox o
+      JOIN notifications n ON n.id=o.notification_id
+      WHERE n.module='booking' AND n.entity_id=? ORDER BY o.id`, [bookingId]);
+  }
   const requestKey = randomUUID();
   const booking = await call('/api/bookings', { ...owner, method: 'POST', status: 201, body: formBooking, requestKey });
+  assert.deepEqual(await bookingPushes(booking.id), []);
   assert.equal((await call('/api/bookings', { ...owner, method: 'POST', body: formBooking, requestKey })).id, booking.id);
   await call('/api/bookings', { ...owner, method: 'POST', status: 409, body: { ...formBooking, months: 2 }, requestKey });
   const rescheduled = await call('/api/bookings/' + booking.id, { ...owner, method: 'PATCH',
@@ -128,6 +134,13 @@ try {
   await sql(db, 'UPDATE booking_modul2 SET decision_due_at=UTC_TIMESTAMP(3) WHERE booking_id IN (?,?)', [booking.id, collision.id]);
   await decideBooking(db, booking, current, ensureBills);
   await decideBooking(db, collision, current, ensureBills);
+  await decideBooking(db, booking, current, ensureBills);
+  assert.deepEqual(await bookingPushes(booking.id), [
+    { user_id: signedIn.user.id, title: 'Booking disetujui', status: 'pending' },
+  ]);
+  assert.deepEqual(await bookingPushes(collision.id), [
+    { user_id: other.user.id, title: 'Booking ditolak', status: 'pending' },
+  ]);
   const approved = await call('/api/bookings/' + booking.id, owner);
   assert.equal(approved.status, 'approved');
   assert.equal(approved.can_cancel, true);
@@ -239,6 +252,7 @@ try {
   await call('/api/bookings/' + booking.id + '?version=' + approved.version, { ...owner, method: 'DELETE', status: 204 });
   const cancelled = await call('/api/bookings/' + booking.id, owner);
   assert.equal(cancelled.status, 'cancelled');
+  assert.equal((await bookingPushes(booking.id)).length, 1);
   assert.equal(cancelled.version, 3);
   assert.equal(cancelled.timeline.length, 4);
   assert.equal((await call(billPath, owner)).status, 'paid');
@@ -260,6 +274,7 @@ try {
   await sql(db, "UPDATE booking SET status='dibatalkan' WHERE id=?", [blocking.insertId]);
   const extensionKey = randomUUID();
   const extension = await call(extensionPath, { ...owner, ...extensionRequest, requestKey: extensionKey, status: 201 });
+  assert.deepEqual(await bookingPushes(extension.id), []);
   assert.equal(extension.starts_on, activeBooking.ends_on);
   assert.equal(extension.extension_of, active);
   assert.equal((await call(extensionPath, { ...owner, ...extensionRequest, requestKey: extensionKey })).id, extension.id);
@@ -270,6 +285,9 @@ try {
   await sql(db, 'UPDATE booking_modul2 SET decision_due_at=UTC_TIMESTAMP(3) WHERE booking_id=?', [extension.id]);
   await decideBooking(db, extension, current, ensureBills);
   assert.equal((await call('/api/bookings/' + extension.id, owner)).status, 'approved');
+  assert.deepEqual(await bookingPushes(extension.id), [
+    { user_id: signedIn.user.id, title: 'Perpanjangan sewa disetujui', status: 'pending' },
+  ]);
   const extensionBill = (await call('/api/bills', owner)).find(row => row.booking_id === extension.id);
   assert.equal(extensionBill.starts_on, activeBooking.ends_on);
   assert.equal(extensionBill.amount, activeBooking.monthly_price);

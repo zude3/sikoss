@@ -70,4 +70,20 @@ void main() {
       isNull,
     );
   });
+
+  test('routes booking payloads using the reservation identifier', () {
+    final target = PushTarget.fromData({
+      'module': 'booking',
+      'bookingId': '42',
+      'notificationId': '108',
+    });
+
+    expect(target?.module, PushModule.booking);
+    expect(target?.entityId, 42);
+    expect(target?.notificationId, 108);
+    expect(
+      PushTarget.fromData({'module': 'booking', 'complaintId': '42'}),
+      isNull,
+    );
+  });
 }

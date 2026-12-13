@@ -231,7 +231,7 @@ export async function refreshBilling(db, cfg, current) {
       [addDays(current, reminder.dueOffset), reminder.keyPrefix]);
     for (const bill of due) {
       await notify(db, bill.user_id, 'billing', bill.id, reminder.title, reminder.message,
-        reminder.keyPrefix + bill.id);
+        reminder.keyPrefix + bill.id, { push: true });
     }
   }
   const feeBills = await sql(db, `SELECT i.id,i.jumlah,i.jatuh_tempo,i.denda,i.hari_terlambat FROM tagihan i

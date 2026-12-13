@@ -64,6 +64,7 @@ export async function processFcmOutbox(db, cfg, sender = null) {
 
     const tokens = devices.map(device => device.registration_id);
     const billing = job.module === 'billing';
+    const booking = job.module === 'booking';
     try {
       const reminder = billing ? billingReminderFor(job.event_key, job.entity_id) : null;
       if (billing) {
@@ -82,11 +83,11 @@ export async function processFcmOutbox(db, cfg, sender = null) {
         tokens,
         notification: {
           title: reminder?.title ?? job.title,
-          body: reminder?.message ?? 'Ada pembaruan pada komplain Anda.',
+          body: reminder?.message ?? (booking ? 'Lihat hasil pengajuan di SiKos.' : 'Ada pembaruan pada komplain Anda.'),
         },
         data: {
           module: String(job.module),
-          [billing ? 'billId' : 'complaintId']: String(job.entity_id),
+          [billing ? 'billId' : booking ? 'bookingId' : 'complaintId']: String(job.entity_id),
           notificationId: String(job.notification_id),
           eventKey: job.event_key ?? '',
         },
