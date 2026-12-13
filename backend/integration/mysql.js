@@ -64,9 +64,23 @@ test('five SiKos modules, ownership, and concurrent assignment on MySQL', async 
     await call('/api/catalog/favorites/1001', { ...settings, method: 'PUT', status: 204, body: { alerts: false } });
     assert.equal((await call('/api/catalog/favorites', settings))[0].favorite_alerts, 0);
     await call('/api/catalog/favorites/1001', { ...settings, method: 'PUT', status: 204, body: { alerts: true } });
-    await sql(db, 'UPDATE favorit SET was_available=0 WHERE user_id=? AND kos_id=?', [raka.user.id, 1001]);
-    await runJobs(db, cfg);
-    assert.ok((await call('/api/notifications', settings)).some(row => row.module === 'catalog'));
+    async function availabilityAlerts() {
+      return (await call('/api/notifications', settings)).filter(row =>
+        row.module === 'catalog' && row.entity_id === 1001).length;
+    }
+
+    const count = await availabilityAlerts();
+    for (let cycle = 1; cycle <= 2; cycle++) {
+      await sql(db, 'UPDATE kamar SET tersedia=0 WHERE kos_id=?', [1001]);
+      await runJobs(db, cfg);
+      await sql(db, 'UPDATE kamar SET tersedia=1 WHERE kos_id=?', [1001]);
+      await runJobs(db, cfg);
+      assert.equal(await availabilityAlerts(), count + cycle);
+
+      await sql(db, 'UPDATE favorit SET was_available=0 WHERE user_id=? AND kos_id=?', [raka.user.id, 1001]);
+      await runJobs(db, cfg);
+      assert.equal(await availabilityAlerts(), count + cycle);
+    }
   });
 
   let winner;
