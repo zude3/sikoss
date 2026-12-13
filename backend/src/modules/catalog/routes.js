@@ -7,7 +7,8 @@ import { notify } from '../notifications/routes.js';
 
 const available = `r.tersedia=1 AND NOT EXISTS(
   SELECT 1 FROM booking b WHERE b.kamar_id=r.id AND b.status IN ('disetujui','selesai')
-  AND b.tgl_mulai<? AND b.tgl_selesai>?
+  AND b.tgl_mulai<? AND COALESCE(b.checkout_on,b.tgl_selesai)>?
+  AND b.tgl_mulai<COALESCE(b.checkout_on,b.tgl_selesai)
 )`;
 
 const catalog = `SELECT p.id,p.nama AS name,p.alamat AS area,p.alamat AS address,

@@ -8,7 +8,8 @@ import { notify } from '../notifications/routes.js';
 const databaseStatus = { pending: 'menunggu', approved: 'disetujui', rejected: 'ditolak', cancelled: 'dibatalkan' };
 const labels = { pending: 'Menunggu', approved: 'Disetujui', rejected: 'Ditolak', cancelled: 'Dibatalkan' };
 const extensionParent = "JSON_UNQUOTE(JSON_EXTRACT(m.history,'$[0].extension_of'))";
-const fields = `SELECT b.id,b.user_id,b.kamar_id AS type_id,b.tgl_mulai AS starts_on,b.tgl_selesai AS ends_on,
+const fields = `SELECT b.id,b.user_id,b.kamar_id AS type_id,b.tgl_mulai AS starts_on,
+  COALESCE(b.checkout_on,b.tgl_selesai) AS ends_on,b.checkout_on,
   b.durasi_bulan AS months,COALESCE(m.monthly_price,r.harga) AS monthly_price,b.created_at,b.alasan_penolakan,
   CASE b.status WHEN 'menunggu' THEN 'pending' WHEN 'ditolak' THEN 'rejected'
     WHEN 'dibatalkan' THEN 'cancelled' ELSE 'approved' END AS status,
@@ -26,7 +27,7 @@ function response(booking, currentDate) {
   const entries = typeof history === 'string' ? JSON.parse(history) : history;
   const kinds = {
     created: 'pending', submitted: 'pending', requested: 'pending', rescheduled: 'pending', edited: 'pending',
-    date_changed: 'pending', datesChanged: 'pending', menunggu: 'pending', disetujui: 'approved', selesai: 'approved',
+    date_changed: 'pending', datesChanged: 'pending', menunggu: 'pending', disetujui: 'approved', selesai: 'done',
     ditolak: 'rejected', dibatalkan: 'cancelled', canceled: 'cancelled',
   };
   const timeline = Array.isArray(entries) ? entries.map(entry => ({
@@ -38,6 +39,7 @@ function response(booking, currentDate) {
     status: booking.status, note: booking.alasan_penolakan ?? '', created_at: booking.created_at,
   });
   return { ...data, timeline,
+    can_finish: activeLease(storedStatus, booking.starts_on, booking.ends_on, currentDate),
     can_cancel: ['menunggu', 'disetujui'].includes(storedStatus) && booking.starts_on > currentDate };
 }
 
@@ -72,9 +74,10 @@ function checkVersion(booking, submitted) {
 }
 
 function occupiedRoomPeriods(db, roomId, startsOn, endsOn) {
-  return sql(db, `SELECT tgl_mulai AS starts_on,tgl_selesai AS ends_on FROM booking
+  return sql(db, `SELECT tgl_mulai AS starts_on,COALESCE(checkout_on,tgl_selesai) AS ends_on FROM booking
     WHERE kamar_id=? AND status IN ('disetujui','selesai')
-    AND tgl_mulai<? AND tgl_selesai>? ORDER BY tgl_mulai, tgl_selesai`,
+    AND tgl_mulai<? AND COALESCE(checkout_on,tgl_selesai)>?
+    AND tgl_mulai<COALESCE(checkout_on,tgl_selesai) ORDER BY tgl_mulai, tgl_selesai`,
   [roomId, endsOn, startsOn]);
 }
 
@@ -163,12 +166,15 @@ export function bookingRoutes(db, cfg) {
         where.push("b.status='disetujui' AND b.tgl_mulai<=? AND b.tgl_selesai>?");
         values.push(current, current);
       } else {
-        where.push("b.status IN ('disetujui','selesai') AND b.tgl_selesai<=? AND NOT EXISTS (SELECT 1 FROM ulasan v WHERE v.booking_id=b.id)");
+        where.push("b.status IN ('disetujui','selesai') AND COALESCE(b.checkout_on,b.tgl_selesai)<=? AND NOT EXISTS (SELECT 1 FROM ulasan v WHERE v.booking_id=b.id)");
         values.push(current);
       }
     }
     const rows = await sql(db, fields + 'WHERE ' + where.join(' AND ') + ' ORDER BY b.id DESC LIMIT 150', values);
-    res.json(rows.map(row => response(row)));
+    res.json(rows.map(row => ({
+      ...response(row),
+      ...(req.query.lease === 'active' ? { can_finish: true } : {}),
+    })));
   });
   router.post('/', async (req, res) => {
     const roomId = id(req.body?.room_id ?? req.body?.type_id);
@@ -199,6 +205,23 @@ export function bookingRoutes(db, cfg) {
       complaint.photos = await sql(db, 'SELECT id FROM komplain_foto WHERE komplain_id=? AND photo IS NOT NULL ORDER BY urutan,id', [complaint.id]);
     }
     res.json({ ...response(booking, current), can_extend: active && next === null, next_extension_id: next?.id ?? null, complaints });
+  });
+  router.post('/:id/finish', async (req, res) => {
+    const bookingId = id(req.params.id);
+    await transaction(db, async conn => {
+      const booking = await owned(conn, bookingId, req.user.id, true);
+      if (booking.status === 'selesai') return;
+      checkVersion(booking, req.body?.version);
+      const current = today(cfg.timeZone);
+      if (!activeLease(booking.status, booking.tgl_mulai, booking.tgl_selesai, current)) {
+        throw conflict('Hanya masa sewa aktif yang bisa diselesaikan.');
+      }
+      await sql(conn, "UPDATE booking SET status='selesai',checkout_on=? WHERE id=?", [current, bookingId]);
+      await sql(conn, 'INSERT INTO booking_modul2 (booking_id,user_id,monthly_price,history) VALUES (?,?,?,JSON_ARRAY()) ON DUPLICATE KEY UPDATE decision_due_at=NULL',
+        [bookingId, req.user.id, booking.monthly_price]);
+      await event(conn, booking, 'selesai', 'Penyewa menyelesaikan masa sewa lebih awal.', false);
+    });
+    res.sendStatus(204);
   });
   router.post('/:id/extensions', async (req, res) => {
     const bookingId = id(req.params.id);

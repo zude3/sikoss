@@ -25,7 +25,7 @@ async function bookingFixture(t) {
     );
     CREATE TABLE booking (
       id INTEGER PRIMARY KEY, user_id INTEGER, kamar_id INTEGER, durasi_bulan INTEGER,
-      status TEXT, tgl_mulai TEXT, tgl_selesai TEXT, alasan_penolakan TEXT,
+      status TEXT, tgl_mulai TEXT, tgl_selesai TEXT, checkout_on TEXT, alasan_penolakan TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE booking_modul2 (
@@ -346,4 +346,37 @@ test('a failed approval rolls back the decision and its push before a safe retry
   assert.equal(decision.get(id).decision_due_at, null);
   assert.deepEqual(alerts.all(id).map(row => row.event_key), [null, `booking:${id}:approved`]);
   assert.equal(queued.get().total, 1);
+});
+
+test('early checkout returns the room and enables reviews even on move-in day', async t => {
+  const { current, checkout, database, request } = await bookingFixture(t);
+  const action = { method: 'POST', body: { version: 2 } };
+  assert.equal((await request('/41/finish', { ...action, user: 2 })).status, 404);
+  assert.equal((await request('/43/finish', action)).status, 409);
+  assert.equal((await request('/42/finish', { ...action, user: 2, body: { version: 0 } })).status, 409);
+  assert.equal((await request('/41/finish', { ...action, body: { version: 1 } })).status, 409);
+
+  const before = await request('?lease=active');
+  assert.ok(before.body.some(row => row.id === 41 && row.can_finish === true));
+  assert.equal((await request('/41/finish', action)).status, 204);
+  assert.equal((await request('/41/finish', action)).status, 204);
+
+  const stored = database.prepare('SELECT status,tgl_selesai,checkout_on FROM booking WHERE id=41').get();
+  assert.equal(stored.status, 'selesai');
+  assert.equal(stored.tgl_selesai, checkout);
+  assert.equal(stored.checkout_on, current);
+
+  const metadata = database.prepare('SELECT version,history FROM booking_modul2 WHERE booking_id=41').get();
+  assert.equal(metadata.version, 3);
+  assert.deepEqual(JSON.parse(metadata.history).map(entry => entry.kind), ['selesai']);
+
+  assert.ok(!(await request('?lease=active')).body.some(row => row.id === 41));
+  const ended = (await request('?lease=ended')).body.find(row => row.id === 41);
+  assert.equal(ended.ends_on, current);
+  database.prepare('INSERT INTO ulasan VALUES (41)').run();
+  assert.ok(!(await request('?lease=ended')).body.some(row => row.id === 41));
+
+  database.prepare("UPDATE booking SET status='dibatalkan' WHERE id=43").run();
+  const route = '/availability?room_id=11&starts_on=' + current + '&months=1';
+  assert.equal((await request(route)).body.available, true);
 });

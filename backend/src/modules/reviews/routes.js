@@ -97,7 +97,7 @@ export function reviewRoutes(db, currentDate) {
       // Serialize this user's submissions, including reviews for different bookings.
       await one(conn, 'SELECT id FROM users WHERE id=? FOR UPDATE', [req.user.id]);
       const booking = await one(conn, `SELECT b.id,r.kos_id FROM booking b JOIN kamar r ON r.id=b.kamar_id
-        WHERE b.id=? AND b.user_id=? AND b.status IN ('disetujui','selesai') AND b.tgl_selesai<=? FOR UPDATE`,
+        WHERE b.id=? AND b.user_id=? AND b.status IN ('disetujui','selesai') AND COALESCE(b.checkout_on,b.tgl_selesai)<=? FOR UPDATE`,
         [bookingId, req.user.id, currentDate()]);
       if (!booking) throw conflict('Ulasan tersedia setelah masa sewa berakhir.');
       if (await one(conn, 'SELECT id FROM ulasan WHERE booking_id=?', [bookingId])) throw conflict('Booking ini sudah diulas.');
@@ -137,7 +137,7 @@ export function reviewRoutes(db, currentDate) {
 
 export async function remindReviews(db, current) {
   const bookings = await sql(db, `SELECT b.id,b.user_id,p.nama AS name FROM booking b JOIN kamar r ON r.id=b.kamar_id
-    JOIN kos p ON p.id=r.kos_id WHERE b.status IN ('disetujui','selesai') AND b.tgl_selesai<=?
+    JOIN kos p ON p.id=r.kos_id WHERE b.status IN ('disetujui','selesai') AND COALESCE(b.checkout_on,b.tgl_selesai)<=?
     AND NOT EXISTS (SELECT 1 FROM ulasan v WHERE v.booking_id=b.id)
     AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id=b.user_id AND n.event_key=CONCAT('review:',b.id)) ORDER BY b.id LIMIT 100`, [current]);
   for (const booking of bookings) {

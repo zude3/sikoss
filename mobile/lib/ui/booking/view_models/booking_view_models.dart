@@ -20,6 +20,10 @@ class BookingDetailViewModel extends AsyncViewModel<RecordData> {
   final BookingRepository repository;
   final int id;
   Future<bool> load() => run(() => repository.get(id));
+  Future<bool> finish(int version) => run(() async {
+    await repository.finish(id, version);
+    return repository.get(id);
+  });
   Future<bool> cancel(int version) => run(() async {
     await repository.cancel(id, version);
     return repository.get(id);

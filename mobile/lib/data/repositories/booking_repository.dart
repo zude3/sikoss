@@ -56,6 +56,9 @@ class BookingRepository {
         ) as Json,
       );
 
+  Future<void> finish(int id, int version) async =>
+      _api.request('POST', '/bookings/$id/finish', body: {'version': version});
+
   Future<void> cancel(int id, int version) async =>
       _api.request('DELETE', '/bookings/$id', query: {'version': '$version'});
 
