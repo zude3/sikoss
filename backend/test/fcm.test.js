@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { processFcmOutbox } from '../src/modules/fcm/worker.js';
 import { notify } from '../src/modules/notifications/routes.js';
 import { addDays, today } from '../src/modules/booking/calendar.js';
+import { refreshBilling } from '../src/modules/billing/routes.js';
 
 function fixture() {
   const database = new DatabaseSync(':memory:');
@@ -14,11 +15,18 @@ function fixture() {
       UNIQUE(user_id,event_key)
     );
     CREATE TABLE booking (
-      id INTEGER PRIMARY KEY, user_id INTEGER, status TEXT
+      id INTEGER PRIMARY KEY, user_id INTEGER, status TEXT, kamar_id INTEGER,
+      tgl_mulai TEXT, tgl_selesai TEXT, durasi_bulan INTEGER
     );
+    CREATE TABLE kamar (id INTEGER PRIMARY KEY, harga INTEGER);
+    CREATE TABLE booking_modul2 (booking_id INTEGER PRIMARY KEY, monthly_price INTEGER);
     CREATE TABLE tagihan (
-      id INTEGER PRIMARY KEY, booking_id INTEGER, status TEXT, jatuh_tempo TEXT
+      id INTEGER PRIMARY KEY, booking_id INTEGER, status TEXT DEFAULT 'belum_bayar', jatuh_tempo TEXT,
+      periode TEXT, periode_selesai TEXT, jumlah INTEGER,
+      denda INTEGER DEFAULT 0, hari_terlambat INTEGER DEFAULT 0,
+      UNIQUE(booking_id,periode)
     );
+    CREATE TABLE kode_pembayaran (status TEXT, kedaluwarsa_at TEXT);
     CREATE TABLE fcm_devices (
       id INTEGER PRIMARY KEY, user_id INTEGER, registration_id TEXT,
       platform TEXT, last_seen_at TEXT
@@ -40,12 +48,13 @@ function fixture() {
     async rollback() { database.exec('ROLLBACK'); },
     release() {},
     async execute(statement, params = []) {
+      const conflictTarget = statement.startsWith('INSERT INTO tagihan') ? 'booking_id,periode' : 'user_id,event_key';
       const query = database.prepare(statement
         .replace(/UTC_TIMESTAMP\(3\)-INTERVAL 10 MINUTE/g, "datetime('now','-10 minutes')")
         .replace(/TIMESTAMPADD\(SECOND,\?,UTC_TIMESTAMP\(3\)\)/g, "datetime('now', '+' || ? || ' seconds')")
         .replace(/\bUTC_TIMESTAMP\(3\)/g, 'CURRENT_TIMESTAMP')
         .replace(/FOR UPDATE/g, '')
-        .replace('ON DUPLICATE KEY UPDATE id=id', 'ON CONFLICT(user_id,event_key) DO NOTHING')
+        .replace('ON DUPLICATE KEY UPDATE id=id', `ON CONFLICT(${conflictTarget}) DO NOTHING`)
         .replace('ON DUPLICATE KEY UPDATE notification_id=notification_id', 'ON CONFLICT(notification_id) DO NOTHING')
       );
       if (/^\s*SELECT\b/i.test(statement)) return [query.all(...params)];
@@ -86,11 +95,39 @@ const billingConfig = { fcmEnabled: true, timeZone: 'Asia/Jakarta' };
 function billingFixture(eventKey, status, dueOffset) {
   const { database, pool } = fixture();
   database.prepare("UPDATE notifications SET module='billing',entity_id=17,title='Pesan lama',message='Rp1.414.000',event_key=? WHERE id=10").run(eventKey);
-  database.prepare("INSERT INTO booking VALUES (9,1,'disetujui')").run();
-  database.prepare("INSERT INTO tagihan VALUES (17,9,?,?)").run(status, addDays(today(billingConfig.timeZone), dueOffset));
+  database.prepare("INSERT INTO booking (id,user_id,status) VALUES (9,1,'disetujui')").run();
+  database.prepare("INSERT INTO tagihan (id,booking_id,status,jatuh_tempo) VALUES (17,9,?,?)").run(status, addDays(today(billingConfig.timeZone), dueOffset));
   database.prepare("INSERT INTO fcm_devices VALUES (1,1,'valid-token','android',NULL),(2,2,'other-token','android',NULL)").run();
   return { database, pool };
 }
+
+test('billing creates the next monthly bill and queues its reminder on H-3', async () => {
+  const { database, pool } = fixture();
+  const firstDue = '2027-01-15';
+  const dueOn = '2027-02-15';
+  const reminderDate = '2027-02-12';
+  database.prepare('INSERT INTO kamar VALUES (2,1400000)').run();
+  database.prepare("INSERT INTO booking VALUES (9,1,'disetujui',2,?,?,2)")
+    .run(firstDue, '2027-03-15');
+  database.prepare(`INSERT INTO tagihan (booking_id,periode,jatuh_tempo,status)
+    VALUES (9,?,?,'lunas')`).run(firstDue, firstDue);
+  const cfg = { ...billingConfig, billingSimulationUsers: [] };
+
+  await refreshBilling(pool, cfg, addDays(reminderDate, -1));
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM tagihan').get().count, 1);
+
+  await refreshBilling(pool, cfg, reminderDate);
+  await refreshBilling(pool, cfg, reminderDate);
+  const bill = database.prepare('SELECT id,jatuh_tempo FROM tagihan WHERE periode=?').get(dueOn);
+  assert.equal(bill?.jatuh_tempo, dueOn);
+  const reminders = database.prepare(`SELECT n.user_id,n.entity_id,n.event_key
+    FROM notifications n JOIN fcm_outbox o ON o.notification_id=n.id
+    WHERE n.module='billing'`).all();
+  assert.equal(reminders.length, 1);
+  assert.equal(reminders[0].user_id, 1);
+  assert.equal(reminders[0].entity_id, bill.id);
+  assert.equal(reminders[0].event_key, 'bill-due:' + bill.id);
+});
 
 for (const [eventKey, status, dueOffset, title, message] of [
   ['bill-due:17', 'belum_bayar', 3, 'Tagihan sewa segera jatuh tempo',
