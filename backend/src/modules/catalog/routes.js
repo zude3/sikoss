@@ -131,7 +131,7 @@ export function catalogRoutes(db, cfg) {
     if (typeof alerts !== 'boolean') throw invalid('Pengaturan pengingat tidak valid.');
     const property = await findProperty(db, today(cfg.timeZone), propertyId, req.user.id);
     if (!property) throw missing('Kos tidak ditemukan.');
-    await sql(db, 'INSERT INTO favorit (user_id,kos_id,alerts,was_available) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE alerts=?',
+    await sql(db, 'INSERT INTO favorit (user_id,kos_id,alerts,was_available) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE alerts=?,was_available=COALESCE(was_available,VALUES(was_available))',
       [req.user.id, propertyId, alerts, property.available > 0, alerts]);
     res.sendStatus(204);
   });
@@ -199,7 +199,8 @@ export async function refreshFavorites(db, current) {
       if (!property || property.is_available === favorite.was_available) return;
       await sql(conn, 'UPDATE favorit SET was_available=? WHERE id=?', [property.is_available, candidate.id]);
       if (favorite.was_available === 0 && property.is_available && favorite.alerts) {
-        await notify(conn, candidate.user_id, 'catalog', candidate.kos_id, 'Kamar favorit tersedia', property.name + ' kembali memiliki kamar tersedia.');
+        await notify(conn, candidate.user_id, 'catalog', candidate.kos_id, 'Kamar favorit tersedia',
+          property.name + ' kembali memiliki kamar tersedia.', 'favorite-available:' + candidate.kos_id + ':' + current);
       }
     });
   }

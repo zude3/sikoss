@@ -120,11 +120,21 @@ export async function processFcmOutbox(db, cfg, sender = null) {
         tokens,
         notification: {
           title: reminder?.title ?? job.title,
-          body: reminder?.message ?? (job.module === 'reviews' ? job.message : booking ? 'Lihat hasil pengajuan di SiKos.' : 'Ada pembaruan pada komplain Anda.'),
+          body: reminder?.message ?? (['reviews', 'catalog'].includes(job.module)
+            ? job.message
+            : booking
+              ? 'Lihat hasil pengajuan di SiKos.'
+              : 'Ada pembaruan pada komplain Anda.'),
         },
         data: {
           module: String(job.module),
-          [billing ? 'billId' : booking || job.module === 'reviews' ? 'bookingId' : 'complaintId']: String(job.entity_id),
+          [billing
+            ? 'billId'
+            : booking || job.module === 'reviews'
+              ? 'bookingId'
+              : job.module === 'catalog'
+                ? 'propertyId'
+                : 'complaintId']: String(job.entity_id),
           notificationId: String(job.notification_id),
           eventKey: job.event_key ?? '',
         },

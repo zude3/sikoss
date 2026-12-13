@@ -190,6 +190,17 @@ test('billing keeps proof and receipt in the inbox and queues one reminder', asy
   assert.ok(rows[2].outbox_id);
 });
 
+test('favorite availability repeats are deduplicated by their event key', async () => {
+  const { database, pool } = fixture();
+  const eventKey = 'favorite-available:12:2026-12-14';
+  await notify(pool, 1, 'catalog', 12, 'Kamar favorit tersedia', 'Kos Dahlia kembali memiliki kamar tersedia.', eventKey);
+  await notify(pool, 1, 'catalog', 12, 'Kamar favorit tersedia', 'Kos Dahlia kembali memiliki kamar tersedia.', eventKey);
+  const rows = database.prepare(`SELECT id,event_key FROM notifications
+    WHERE user_id=1 AND module='catalog' AND entity_id=12`).all();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].event_key, eventKey);
+});
+
 test('booking decisions send the booking ID only to the tenant’s Android devices', async () => {
   const { database, pool } = fixture();
   database.prepare(`UPDATE notifications SET module='booking', entity_id=42,
