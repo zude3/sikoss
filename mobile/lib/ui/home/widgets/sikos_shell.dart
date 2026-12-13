@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -18,11 +20,13 @@ import '../../booking/widgets/booking_pages.dart';
 import '../../catalog/view_models/catalog_view_model.dart';
 import '../../catalog/widgets/catalog_pages.dart';
 import '../../complaints/widgets/complaint_pages.dart';
+import '../../core/async_view_model.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import '../../notifications/view_models/inbox_view_model.dart';
 import '../../notifications/widgets/inbox_page.dart';
 import '../../reviews/widgets/review_home_page.dart';
+import '../../reviews/widgets/review_pages.dart';
 import '../../reviews/widgets/review_reminder_page.dart';
 
 class SiKosShell extends StatefulWidget {
@@ -81,8 +85,15 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
   );
   void openComplaints() =>
       push(ComplaintListPage(repository: complaints, bookings: bookings));
-  void openReviews() => push(
-    ReviewHomePage(catalog: catalog, bookings: bookings, reviews: reviews),
+  Future<void> openReviews() => Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => ReviewHomePage(
+        catalog: catalog,
+        bookings: bookings,
+        reviews: reviews,
+      ),
+    ),
   );
   void openReviewReminder(int bookingId) {
     Navigator.push<bool>(
@@ -159,6 +170,12 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
       if (!mounted) return;
       if (data != null) {
         await openDeviceReview(data);
+        return;
+      }
+      final billId = await device.takeBillingNotification();
+      if (!mounted) return;
+      if (billId != null) {
+        openAlert(RecordData({'module': 'billing', 'entity_id': billId}));
         return;
       }
       final id = await device.takeNotification();
@@ -248,6 +265,8 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
     body: switch (tab) {
       0 => HomePage(
         repository: catalog,
+        bookings: bookings,
+        reviews: reviews,
         name: widget.auth.user!.text('name'),
         onSearch: () => select(1),
         onProperty: openProperty,
@@ -312,6 +331,8 @@ class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
     required this.repository,
+    required this.bookings,
+    required this.reviews,
     required this.name,
     required this.onSearch,
     required this.onProperty,
@@ -322,13 +343,15 @@ class HomePage extends StatefulWidget {
     required this.onFavorites,
   });
   final CatalogRepository repository;
+  final BookingRepository bookings;
+  final ReviewRepository reviews;
   final String name;
   final VoidCallback onSearch;
   final ValueChanged<int> onProperty;
   final VoidCallback onBooking;
   final VoidCallback onBill;
   final VoidCallback onComplaints;
-  final VoidCallback onReviews;
+  final Future<void> Function() onReviews;
   final VoidCallback onFavorites;
   @override
   State<HomePage> createState() => _HomePageState();
@@ -336,15 +359,82 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   late final vm = CatalogViewModel(widget.repository)..load();
+  final stays =
+      AsyncViewModel<
+        (
+          List<RecordData> active,
+          List<RecordData> ended,
+          List<RecordData> reviewed,
+        )
+      >();
+
+  @override
+  void initState() {
+    super.initState();
+    loadStays();
+  }
+
+  Future<(List<RecordData>, List<RecordData>, List<RecordData>)> readStays() =>
+      (
+        widget.bookings.list(lease: 'active'),
+        widget.bookings.list(lease: 'ended'),
+        widget.reviews.mine(),
+      ).wait;
+
+  Future<bool> loadStays() => stays.run(readStays);
+
+  Future<void> openStay(int id) async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BookingDetailPage(repository: widget.bookings, id: id),
+      ),
+    );
+    if (mounted) await loadStays();
+  }
+
+  Future<void> refresh() async {
+    await Future.wait([vm.load(), loadStays()]);
+  }
+
+  Future<void> finishStay(RecordData stay) async {
+    if (stays.busy || !await confirmFinishLease(context) || !mounted) return;
+    final finished = await stays.run(() async {
+      await widget.bookings.finish(stay.id, stay.number('version'));
+      return readStays();
+    });
+    if (!mounted) return;
+    if (finished) {
+      unawaited(vm.load());
+      showMessage(
+        context,
+        'Sewa selesai. Kamu bisa memberi ulasan dari riwayat.',
+      );
+    } else {
+      showMessage(context, stays.error ?? 'Sewa belum dapat diselesaikan.');
+    }
+  }
+
+  Future<void> writeReview(RecordData stay) async {
+    final saved = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ReviewFormPage(repository: widget.reviews, item: stay),
+      ),
+    );
+    if (mounted && saved == true) await refresh();
+  }
+
   @override
   void dispose() {
+    stays.dispose();
     vm.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => RefreshIndicator(
-    onRefresh: vm.load,
+    onRefresh: refresh,
     child: ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(20),
@@ -437,7 +527,12 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(width: 6),
             Expanded(child: Shortcut('Komplain', '3de73', widget.onComplaints)),
             const SizedBox(width: 6),
-            Expanded(child: Shortcut('Ulasan', 'a64a9', widget.onReviews)),
+            Expanded(
+              child: Shortcut('Ulasan', 'a64a9', () async {
+                await widget.onReviews();
+                if (mounted) await refresh();
+              }),
+            ),
           ],
         ),
         const SizedBox(height: 12),
@@ -453,6 +548,158 @@ class _HomePageState extends State<HomePage> {
             trailing: const Glyph('ffd28', color: primary),
           ),
         ),
+        const SizedBox(height: 16),
+        ListenableBuilder(
+          listenable: stays,
+          builder: (context, _) {
+            final data = stays.value;
+            if (stays.error != null) {
+              return Panel(
+                child: Column(
+                  children: [
+                    const Text('Masa sewa belum dapat dimuat.'),
+                    TextButton(
+                      onPressed: loadStays,
+                      child: const Text('Coba lagi'),
+                    ),
+                  ],
+                ),
+              );
+            }
+            if (data == null) return const LinearProgressIndicator();
+
+            final (active, ended, reviewed) = data;
+            final reviewsByBooking = {
+              for (final review in reviewed)
+                review.number('booking_id'): review,
+            };
+            final bookingIds = {
+              ...ended.map((stay) => stay.id),
+              ...reviewsByBooking.keys,
+            }.toList()..sort((first, second) => second.compareTo(first));
+            final endedById = {for (final stay in ended) stay.id: stay};
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _StaySection(
+                  title: 'Sedang ditinggali',
+                  emptyText: 'Belum ada masa sewa aktif.',
+                  cards: [
+                    for (final stay in active)
+                      _StayCard(
+                        item: stay,
+                        description:
+                            "Kamar ${stay.text('room_type')}, sampai ${dateLabel(stay.text('ends_on'))}",
+                        onOpen: () => openStay(stay.id),
+                        action: stay.flag('can_finish')
+                            ? OutlinedButton(
+                                onPressed: stays.busy
+                                    ? null
+                                    : () => finishStay(stay),
+                                child: const Text('Selesaikan sewa'),
+                              )
+                            : null,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                _StaySection(
+                  title: 'Riwayat tinggal',
+                  emptyText: 'Belum ada masa sewa yang selesai.',
+                  cards: [
+                    for (final id in bookingIds)
+                      if (reviewsByBooking[id] case final review?)
+                        _StayCard(
+                          item: review,
+                          description:
+                              "Sudah diulas, ${review.number('stars')}/5 bintang",
+                          onOpen: () => openStay(id),
+                        )
+                      else if (endedById[id] case final stay?)
+                        _StayCard(
+                          item: stay,
+                          description:
+                              "Sewa berakhir ${dateLabel(stay.text('ends_on'))}",
+                          onOpen: () => openStay(id),
+                          action: SikosButton(
+                            'Beri ulasan & rating',
+                            onPressed: () => writeReview(stay),
+                          ),
+                        ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+    ),
+  );
+}
+
+class _StaySection extends StatelessWidget {
+  const _StaySection({
+    required this.title,
+    required this.emptyText,
+    required this.cards,
+  });
+
+  final String title;
+  final String emptyText;
+  final List<Widget> cards;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(
+        title,
+        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+      ),
+      const SizedBox(height: 8),
+      if (cards.isEmpty)
+        Panel(
+          child: Text(emptyText, style: const TextStyle(color: muted)),
+        ),
+      for (final card in cards)
+        Padding(padding: const EdgeInsets.only(bottom: 8), child: card),
+    ],
+  );
+}
+
+class _StayCard extends StatelessWidget {
+  const _StayCard({
+    required this.item,
+    required this.description,
+    required this.onOpen,
+    this.action,
+  });
+
+  final RecordData item;
+  final String description;
+  final VoidCallback onOpen;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => Panel(
+    padding: EdgeInsets.zero,
+    child: Column(
+      children: [
+        ListTile(
+          title: Text(
+            item.text('property_name'),
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
+          subtitle: Text(description),
+          trailing: const Icon(Icons.chevron_right, color: primary),
+          onTap: onOpen,
+        ),
+        if (action case final button?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+            child: SizedBox(width: double.infinity, child: button),
+          ),
       ],
     ),
   );

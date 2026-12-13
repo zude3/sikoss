@@ -7,6 +7,7 @@ import { notify } from '../notifications/routes.js';
 import { lateFee } from './lateFee.js';
 import { canRequestExtension, decideExtension, validateExtension } from './extension.js';
 import { generateCode, validatePaymentMethod } from './paymentCode.js';
+import { BILLING_REMINDER_LEAD_DAYS, billingReminders } from './reminders.js';
 
 const extensionStatus = `CASE e.status WHEN 'menunggu' THEN 'pending'
   WHEN 'disetujui' THEN 'approved' WHEN 'ditolak' THEN 'rejected'
@@ -222,15 +223,26 @@ export async function refreshBilling(db, cfg, current) {
     COALESCE(m.monthly_price,r.harga) AS monthly_price FROM booking b
     JOIN kamar r ON r.id=b.kamar_id LEFT JOIN booking_modul2 m ON m.booking_id=b.id
     WHERE b.status='disetujui' AND b.tgl_selesai>?`, [current]);
-  for (const booking of bookings) await ensureBills(db, booking, current);
-  const due = await sql(db, `SELECT i.id,i.jatuh_tempo,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id
-    WHERE b.status<>'dibatalkan' AND i.status IN ('belum_bayar','terlambat','ditolak') AND i.jatuh_tempo<=?
-    AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id=b.user_id AND n.event_key=
-      CONCAT(IF(i.jatuh_tempo<?,'bill-overdue:','bill-due:'),i.id))`, [addDays(current, 3), current]);
-  for (const bill of due) {
-    const overdue = bill.jatuh_tempo < current;
-    await notify(db, bill.user_id, 'billing', bill.id, overdue ? 'Tagihan terlambat' : 'Tagihan segera jatuh tempo',
-      'Tagihan sewa jatuh tempo ' + bill.jatuh_tempo + '.', (overdue ? 'bill-overdue:' : 'bill-due:') + bill.id);
+  // Siapkan tagihan sebelum H-3 agar pengingat bisa membuka tagihan yang sudah ada.
+  const billingThrough = addDays(current, BILLING_REMINDER_LEAD_DAYS);
+  for (const booking of bookings) {
+    await transaction(db, async conn => {
+      // Serialize bill creation with checkout and recheck after obtaining the lock.
+      const active = await one(conn,
+        "SELECT id FROM booking WHERE id=? AND status='disetujui' AND tgl_selesai>? FOR UPDATE",
+        [booking.id, current]);
+      if (active) await ensureBills(conn, booking, billingThrough);
+    });
+  }
+  for (const reminder of billingReminders) {
+    const due = await sql(db, `SELECT i.id,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id
+      WHERE b.status<>'dibatalkan' AND i.status IN ('belum_bayar','terlambat','ditolak') AND i.jatuh_tempo=?
+      AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id=b.user_id AND n.event_key=CONCAT(?,i.id))`,
+      [addDays(current, reminder.dueOffset), reminder.keyPrefix]);
+    for (const bill of due) {
+      await notify(db, bill.user_id, 'billing', bill.id, reminder.title, reminder.message,
+        reminder.keyPrefix + bill.id, { push: true });
+    }
   }
   const feeBills = await sql(db, `SELECT i.id,i.jumlah,i.jatuh_tempo,i.denda,i.hari_terlambat FROM tagihan i
     JOIN booking b ON b.id=i.booking_id WHERE b.status<>'dibatalkan'

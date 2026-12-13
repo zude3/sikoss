@@ -18,6 +18,7 @@ class MainActivity : FlutterActivity() {
     private val notificationChannel = "sikos_updates"
     private val notificationIdExtra = "id.sikos.sikos.NOTIFICATION_ID"
     private val notificationDataExtra = "id.sikos.sikos.NOTIFICATION_DATA"
+    private val notificationBillIdExtra = "id.sikos.sikos.NOTIFICATION_BILL_ID"
     private var deviceChannel: MethodChannel? = null
     private var linkChannel: MethodChannel? = null
     private var pendingLink: String? = null
@@ -45,7 +46,7 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         receiveLink(intent)
         if (pendingLink != null) linkChannel?.invokeMethod("propertyLinkReceived", null)
-        if (intent.hasExtra(notificationIdExtra)) {
+        if (intent.hasExtra(notificationIdExtra) || intent.hasExtra(notificationDataExtra) || intent.hasExtra(notificationBillIdExtra)) {
             deviceChannel?.invokeMethod("notificationOpened", null)
         }
     }
@@ -81,6 +82,11 @@ class MainActivity : FlutterActivity() {
                         intent.removeExtra(notificationDataExtra)
                         if (data != null) intent.removeExtra(notificationIdExtra)
                         result.success(data)
+                    }
+                    "takeBillingNotification" -> {
+                        val billId = intent.getLongExtra(notificationBillIdExtra, -1)
+                        intent.removeExtra(notificationBillIdExtra)
+                        result.success(billId.takeIf { it > 0 })
                     }
                     "calendar" -> {
                         val start = call.argument<Number>("start")?.toLong()
@@ -135,14 +141,19 @@ class MainActivity : FlutterActivity() {
                         val id = call.argument<Number>("id")?.toInt()
                         val title = call.argument<String>("title")
                         val body = call.argument<String>("body")
+                        val billId = call.argument<Number>("billId")?.toLong()
                         val allowed = Build.VERSION.SDK_INT < 33 ||
                             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                         if (allowed && id != null && title != null && body != null) {
                             val open = Intent(this, MainActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                                .putExtra(notificationIdExtra, id)
-                            call.argument<String>("data")?.let {
-                                open.putExtra(notificationDataExtra, it)
+                            val data = call.argument<String>("data")
+                            if (data != null) {
+                                open.putExtra(notificationDataExtra, data)
+                            } else if (billId != null) {
+                                open.putExtra(notificationBillIdExtra, billId)
+                            } else {
+                                open.putExtra(notificationIdExtra, id)
                             }
                             val pending = PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                             val item = Notification.Builder(this, notificationChannel)

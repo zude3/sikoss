@@ -61,6 +61,9 @@ class DeviceService {
     return data;
   }
 
+  Future<int?> takeBillingNotification() =>
+      _channel.invokeMethod<int>('takeBillingNotification');
+
   void onNotificationOpened(Future<void> Function()? callback) {
     _channel.setMethodCallHandler(
       callback == null
@@ -76,6 +79,7 @@ class DeviceService {
     String title,
     String body, {
     Map<String, dynamic>? data,
+    int? billId,
   }) async {
     if (!_shownNotificationIds.add(id)) return;
     try {
@@ -84,6 +88,7 @@ class DeviceService {
         'title': title,
         'body': body,
         if (data != null) 'data': jsonEncode(data),
+        'billId': ?billId,
       });
     } on PlatformException {
       _shownNotificationIds.remove(id);

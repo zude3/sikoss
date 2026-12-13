@@ -131,6 +131,7 @@ class ReminderApi {
             {'id': 8, 'booking_id': 42, 'stars': 5, 'comment': 'Sudah diulas.'},
         ]);
       case '/api/bookings':
+        if (request.url.queryParameters['lease'] == 'active') return json([]);
         expect(request.url.queryParameters['lease'], 'ended');
         return json([
           if (available && !reviewed)
@@ -453,12 +454,13 @@ void main() {
   testWidgets(
     'a failed eligibility lookup can be retried without losing its target booking',
     (tester) async {
-      final api = ReminderApi()..failures = 1;
-      final push = TestReviewPush(
-        initial: const ReviewPushTarget(bookingId: 42),
-      );
+      final api = ReminderApi();
+      final push = TestReviewPush();
       await runAppTest(tester, api, push, () async {
         await signIn(tester);
+        api.failures = 1;
+        push.opened.add(const ReviewPushTarget(bookingId: 42));
+        await tester.pumpAndSettle();
         expect(find.text('Ulasan sementara tidak tersedia.'), findsOneWidget);
         await tester.tap(find.text('Coba lagi'));
         await tester.pumpAndSettle();

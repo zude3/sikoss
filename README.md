@@ -97,7 +97,7 @@ npm.cmd run migrate
 npm.cmd start
 ```
 
-Pastikan migrasi `060` dan `070` sudah tercatat dalam `schema_migrations`. Biarkan proses backend berjalan agar pemeriksaan sewa dan pengiriman antrean tetap aktif.
+Pastikan migrasi `021`, `060`, `070`, dan `071` sudah tercatat dalam `schema_migrations`. Biarkan proses backend berjalan agar pemeriksaan sewa dan pengiriman antrean tetap aktif.
 
 ### 5. Pasang aplikasi dan izinkan notifikasi
 

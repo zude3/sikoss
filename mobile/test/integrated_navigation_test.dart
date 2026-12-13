@@ -233,6 +233,7 @@ void main() {
           '/api/bookings/9',
           BookingDetailPage,
         ),
+        PushModule.billing => ('billId', '/api/bills/9', BillingDetailPage),
       };
       final requests = <String>[];
       final property = {
@@ -267,6 +268,7 @@ void main() {
             PropertyPage,
             ComplaintDetailPage,
             BookingDetailPage,
+            BillingDetailPage,
           ]) {
             if (otherPage != detailPage) {
               expect(find.byType(otherPage), findsNothing);
@@ -296,6 +298,15 @@ void main() {
             '/api/catalog/properties' => [property],
             '/api/catalog/properties/9' => property,
             '/api/complaints/9' => {'id': 9, 'status': 'done'},
+            '/api/bills/9' => {
+              'id': 9,
+              'status': 'paid',
+              'property_name': 'Kos Dahlia',
+              'starts_on': '2026-12-12',
+              'ends_on': '2027-01-12',
+              'due_on': '2026-12-12',
+              'amount': 900000,
+            },
             '/api/bookings/9' => {
               'id': 9,
               'status': 'approved',
@@ -313,6 +324,78 @@ void main() {
             },
             '/api/notifications' => [],
             _ => throw StateError('Unexpected request: ${request.url.path}'),
+          };
+          return http.Response(jsonEncode(payload), 200);
+        }),
+      );
+    });
+  }
+
+  for (final (description, inboxModule, inboxId) in [
+    ('a different booking', 'booking', 10),
+    ('a different module', 'complaints', 9),
+  ]) {
+    testWidgets('a booking push for $description does not open or read it', (
+      tester,
+    ) async {
+      final push = _TestPushService();
+      final requests = <String>[];
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(SiKosApp(push: push));
+          final fields = find.byType(TextFormField);
+          await tester.enterText(fields.at(0), 'penyewa@example.test');
+          await tester.enterText(fields.at(1), 'demo-password');
+          await tester.tap(find.text('Masuk Sekarang'));
+          await tester.pumpAndSettle();
+
+          push.opened.add(
+            PushTarget.fromData({
+              'module': 'booking',
+              'bookingId': '9',
+              'notificationId': '42',
+            })!,
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            tester.takeException(),
+            isA<StateError>().having(
+              (error) => error.message,
+              'message',
+              contains('tidak cocok'),
+            ),
+          );
+          expect(find.byType(BookingDetailPage), findsNothing);
+          expect(find.byType(ComplaintDetailPage), findsNothing);
+          expect(
+            requests.where(
+              (request) => request.contains('/api/notifications/42'),
+            ),
+            ['GET /api/notifications/42'],
+          );
+          expect(
+            requests.any((request) => request.contains('/api/bookings/')),
+            isFalse,
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+        () => MockClient((request) async {
+          final key = '${request.method} ${request.url.path}';
+          requests.add(key);
+          final Object payload = switch (key) {
+            'POST /api/auth/login' => {
+              'token': 'test-token',
+              'user': {'id': 1, 'name': 'Raka'},
+            },
+            'GET /api/catalog/properties' || 'GET /api/notifications' => [],
+            'GET /api/notifications/42' => {
+              'id': 42,
+              'module': inboxModule,
+              'entity_id': inboxId,
+            },
+            _ => throw StateError('Unexpected request: $key'),
           };
           return http.Response(jsonEncode(payload), 200);
         }),
