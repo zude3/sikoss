@@ -1,11 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:sikos/data/models/push_target.dart';
+import 'package:sikos/data/services/firebase_messaging_service.dart';
+import 'package:sikos/data/services/property_links.dart';
 import 'package:sikos/main.dart';
 import 'package:sikos/ui/billing/widgets/billing_pages.dart';
 import 'package:sikos/ui/booking/widgets/booking_pages.dart';
@@ -24,7 +29,11 @@ void main() {
     const device = MethodChannel('id.sikos.sikos/device');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(device, (_) async => null);
+    final deviceCalls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(device, (call) async {
+      deviceCalls.add(call);
+      return null;
+    });
     addTearDown(() => messenger.setMockMethodCallHandler(device, null));
     await tester.binding.setSurfaceSize(const Size(420, 950));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -67,6 +76,24 @@ void main() {
 
         await tap(find.text('Kos Dahlia'));
         expect(find.byType(PropertyPage), findsOneWidget);
+        await tap(find.byTooltip('Bagikan info kos'));
+        final share = deviceCalls.singleWhere(
+          (call) => call.method == 'shareText',
+        );
+        final shareText = share.arguments['text'] as String;
+        expect(share.arguments['title'], 'Kos Dahlia');
+        expect(shareText, contains('Kos Dahlia'));
+        expect(shareText, contains('Harga mulai'));
+        expect(shareText, contains('Padang'));
+        expect(shareText, contains('https://www.google.com/maps/search/'));
+        if (PropertyLinks.origin.isNotEmpty) {
+          final origin = Uri.parse(PropertyLinks.origin);
+          expect(
+            shareText,
+            contains(origin.replace(path: '/iklan/kos/1').toString()),
+          );
+        }
+
         await tester.pageBack();
         await tester.pumpAndSettle();
 
@@ -127,4 +154,184 @@ void main() {
       }),
     );
   });
+
+  testWidgets('a shared listing link opens its property after login', (
+    tester,
+  ) async {
+    const links = MethodChannel('id.sikos.sikos/links');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final listingUrl = Uri.parse(PropertyLinks.origin)
+        .replace(path: '/iklan/kos/1001');
+    messenger.setMockMethodCallHandler(links, (call) async {
+      expect(call.method, 'takeLink');
+      return listingUrl.toString();
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(links, null));
+
+    final propertyRequests = <String>[];
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(const SiKosApp());
+        await tester.pumpAndSettle();
+        expect(find.byType(PropertyPage), findsNothing);
+        expect(propertyRequests, isEmpty);
+
+        final fields = find.byType(TextFormField);
+        await tester.enterText(fields.at(0), 'penyewa@example.test');
+        await tester.enterText(fields.at(1), 'demo-password');
+        await tester.tap(find.text('Masuk Sekarang'));
+        await tester.pumpAndSettle();
+
+        final page = tester.widget<PropertyPage>(find.byType(PropertyPage));
+        expect(page.id, 1001);
+        expect(propertyRequests, ['/api/catalog/properties/1001']);
+        expect(find.text('Kos Sela Seturan'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      () => MockClient((request) async {
+        final Object payload = switch (request.url.path) {
+          '/api/auth/login' => {
+            'token': 'test-token',
+            'user': {'id': 1, 'name': 'Raka'},
+          },
+          '/api/catalog/properties' || '/api/notifications' => [],
+          '/api/catalog/properties/1001' => {
+            'id': 1001,
+            'name': 'Kos Sela Seturan',
+            'available': 1,
+          },
+          _ => throw StateError('Unexpected request: ${request.url.path}'),
+        };
+        if (request.url.path.startsWith('/api/catalog/properties/')) {
+          propertyRequests.add(request.url.path);
+        }
+        return http.Response(jsonEncode(payload), 200);
+      }),
+    );
+  }, skip: PropertyLinks.origin.isEmpty);
+
+  for (final module in PushModule.values) {
+    testWidgets('a ${module.name} push waits for login and opens its detail', (
+      tester,
+    ) async {
+      final push = _TestPushService();
+      final catalog = module == PushModule.catalog;
+      final detailPath = catalog
+          ? '/api/catalog/properties/9'
+          : '/api/complaints/9';
+      final requests = <String>[];
+      final property = {
+        'id': 9,
+        'name': 'Kos Dahlia',
+        'address': 'Padang',
+        'price': 900000,
+        'available': 1,
+      };
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(SiKosApp(push: push));
+          push.opened.add(
+            PushTarget.fromData({
+              'module': module.name,
+              if (catalog) 'propertyId': '9' else 'complaintId': '9',
+              'notificationId': '42',
+            })!,
+          );
+          await tester.pumpAndSettle();
+          expect(requests, isEmpty);
+
+          final fields = find.byType(TextFormField);
+          await tester.enterText(fields.at(0), 'penyewa@example.test');
+          await tester.enterText(fields.at(1), 'demo-password');
+          await tester.tap(find.text('Masuk Sekarang'));
+          await tester.pumpAndSettle();
+
+          expect(
+            find.byType(catalog ? PropertyPage : ComplaintDetailPage),
+            findsOneWidget,
+          );
+          expect(
+            find.byType(catalog ? ComplaintDetailPage : PropertyPage),
+            findsNothing,
+          );
+          expect(requests, contains('GET $detailPath'));
+          expect(requests, contains('PATCH /api/notifications/42/read'));
+          if (catalog) {
+            expect(find.byTooltip('Bagikan info kos'), findsOneWidget);
+          }
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+        },
+        () => MockClient((request) async {
+          requests.add('${request.method} ${request.url.path}');
+          if (request.url.path == '/api/notifications/42/read') {
+            return http.Response('', 204);
+          }
+          final Object payload = switch (request.url.path) {
+            '/api/auth/login' => {
+              'token': 'test-token',
+              'user': {'id': 1, 'name': 'Raka'},
+            },
+            '/api/catalog/properties' => [property],
+            '/api/catalog/properties/9' => property,
+            '/api/complaints/9' => {'id': 9, 'status': 'done'},
+            '/api/notifications/42' => {
+              'id': 42,
+              'module': module.name,
+              'entity_id': 9,
+            },
+            '/api/notifications' => [],
+            _ => throw StateError('Unexpected request: ${request.url.path}'),
+          };
+          return http.Response(jsonEncode(payload), 200);
+        }),
+      );
+    });
+  }
+}
+
+class _TestPushService extends Fake implements FirebaseMessagingService {
+  final opened = StreamController<PushTarget>();
+
+  @override
+  Stream<PushTarget> get openedMessages => opened.stream;
+
+  @override
+  Stream<({PushTarget target, String title})> get catalogBanners =>
+      const Stream.empty();
+
+  @override
+  Stream<String> get registrations => const Stream.empty();
+
+  @override
+  Stream<String> get unregistrations => const Stream.empty();
+
+  @override
+  Future<NotificationSettings> requestPermission() async =>
+      const NotificationSettings(
+        alert: AppleNotificationSetting.enabled,
+        announcement: AppleNotificationSetting.notSupported,
+        authorizationStatus: AuthorizationStatus.authorized,
+        badge: AppleNotificationSetting.enabled,
+        carPlay: AppleNotificationSetting.notSupported,
+        lockScreen: AppleNotificationSetting.enabled,
+        notificationCenter: AppleNotificationSetting.enabled,
+        showPreviews: AppleShowPreviewSetting.always,
+        timeSensitive: AppleNotificationSetting.notSupported,
+        criticalAlert: AppleNotificationSetting.notSupported,
+        sound: AppleNotificationSetting.enabled,
+        providesAppNotificationSettings: AppleNotificationSetting.notSupported,
+      );
+
+  @override
+  Future<String?> ensureRegistrationToken() async => null;
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> dispose() => opened.close();
 }
