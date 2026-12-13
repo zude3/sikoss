@@ -225,7 +225,15 @@ export async function refreshBilling(db, cfg, current) {
     WHERE b.status='disetujui' AND b.tgl_selesai>?`, [current]);
   // Siapkan tagihan sebelum H-3 agar pengingat bisa membuka tagihan yang sudah ada.
   const billingThrough = addDays(current, BILLING_REMINDER_LEAD_DAYS);
-  for (const booking of bookings) await ensureBills(db, booking, billingThrough);
+  for (const booking of bookings) {
+    await transaction(db, async conn => {
+      // Serialize bill creation with checkout and recheck after obtaining the lock.
+      const active = await one(conn,
+        "SELECT id FROM booking WHERE id=? AND status='disetujui' AND tgl_selesai>? FOR UPDATE",
+        [booking.id, current]);
+      if (active) await ensureBills(conn, booking, billingThrough);
+    });
+  }
   for (const reminder of billingReminders) {
     const due = await sql(db, `SELECT i.id,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id
       WHERE b.status<>'dibatalkan' AND i.status IN ('belum_bayar','terlambat','ditolak') AND i.jatuh_tempo=?

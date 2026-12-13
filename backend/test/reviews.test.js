@@ -16,7 +16,7 @@ async function fixture(t) {
     CREATE TABLE users (id INTEGER PRIMARY KEY, nama TEXT);
     CREATE TABLE kos (id INTEGER PRIMARY KEY, nama TEXT, aktif INTEGER);
     CREATE TABLE kamar (id INTEGER PRIMARY KEY, kos_id INTEGER);
-    CREATE TABLE booking (id INTEGER PRIMARY KEY, kamar_id INTEGER, user_id INTEGER, status TEXT, tgl_selesai TEXT);
+    CREATE TABLE booking (id INTEGER PRIMARY KEY, kamar_id INTEGER, user_id INTEGER, status TEXT, tgl_selesai TEXT, checkout_on TEXT);
     CREATE TABLE ulasan (
       id INTEGER PRIMARY KEY AUTOINCREMENT, booking_id INTEGER UNIQUE, user_id INTEGER, kos_id INTEGER,
       rating INTEGER, komentar TEXT, created_at TEXT DEFAULT '2026-12-10 08:00:00',
@@ -26,7 +26,7 @@ async function fixture(t) {
     INSERT INTO users VALUES (1,'Penyewa satu'),(2,'Penyewa dua');
     INSERT INTO kos VALUES (1,'Kos Dahlia',1),(2,'Kos Melati',1);
     INSERT INTO kamar VALUES (1,1),(2,2);
-    INSERT INTO booking VALUES
+    INSERT INTO booking (id,kamar_id,user_id,status,tgl_selesai) VALUES
       (1,1,1,'selesai','2026-12-01'),(2,1,1,'selesai','2026-12-02'),
       (3,1,1,'selesai','2026-12-03'),(5,1,2,'selesai','2026-12-01'),
       (6,2,1,'selesai','2026-12-01'),(7,1,1,'disetujui','2027-01-01'),
@@ -199,6 +199,18 @@ test('existing booking and lease eligibility checks remain enforced', async t =>
   });
   assert.equal(unfinished.status, 409);
   assert.equal(unfinished.data.error.message, 'Ulasan tersedia setelah masa sewa berakhir.');
+});
+
+test('a tenant can review a completed checkout before the original lease end', async t => {
+  const { database, request } = await fixture(t);
+  database.prepare("UPDATE booking SET status='selesai',checkout_on='2026-12-12' WHERE id=7").run();
+  const form = { booking_id: 7, stars: 5, comment: 'Sewa sudah saya akhiri lebih awal.' };
+  assert.equal((await request('/', { method: 'POST', user: 2, body: form })).status, 409);
+  const saved = await request('/', { method: 'POST', body: form });
+  assert.equal(saved.status, 201);
+  assert.equal(saved.data.booking_id, 7);
+  assert.equal(saved.data.stars, 5);
+  assert.equal((await request('/', { method: 'POST', body: form })).status, 409);
 });
 
 test('comparison calculates both property summaries and differences in selection order', async t => {

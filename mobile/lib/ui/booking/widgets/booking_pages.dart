@@ -18,11 +18,19 @@ import '../view_models/booking_view_models.dart';
 String bookingCode(int id) => 'BK-${id.toString().padLeft(4, '0')}';
 
 String lastLeaseDay(RecordData booking) {
+  if (booking.has('checkout_on')) return dateLabel(booking.text('checkout_on'));
   final end = DateTime.tryParse(booking.text('ends_on'));
   return end == null
       ? '–'
       : dateLabel(isoDay(end.subtract(const Duration(days: 1))));
 }
+
+Future<bool> confirmFinishLease(BuildContext context) => confirmAction(
+  context,
+  'Selesaikan sewa sekarang?',
+  'Kamar dilepas hari ini dan kamu bisa memberi ulasan. Tagihan dan booking perpanjangan yang sudah dibuat tetap tercatat.',
+  'Ya, selesaikan sewa',
+);
 
 Future<void> openRoute(
   BuildContext context,
@@ -122,7 +130,11 @@ class _BookingListPageState extends State<BookingListPage> {
                   subtitle: Text(
                     '${bookingCode(booking.id)} · ${booking.text('room_type')}\n${dateLabel(booking.text('starts_on'))}',
                   ),
-                  trailing: StatusBadge(booking.text('status')),
+                  trailing: StatusBadge(
+                    booking.has('checkout_on')
+                        ? 'done'
+                        : booking.text('status'),
+                  ),
                   onTap: () async {
                     await Navigator.of(context).push(
                       MaterialPageRoute(
@@ -492,6 +504,20 @@ class _BookingDetailPageState extends State<BookingDetailPage> {
     }
   }
 
+  Future<void> finish(RecordData booking) async {
+    if (!await confirmFinishLease(context) || !mounted) return;
+    final saved = await vm.finish(booking.number('version'));
+    if (!mounted) return;
+    if (saved) {
+      showMessage(
+        context,
+        'Sewa selesai. Kamu bisa memberi ulasan dari Beranda.',
+      );
+    } else {
+      showMessage(context, vm.error ?? 'Sewa belum dapat diselesaikan.');
+    }
+  }
+
   Future<void> exportPdf(RecordData booking) async {
     final share = await showModalBottomSheet<bool>(
       context: context,
@@ -641,7 +667,9 @@ class _BookingDetailPageState extends State<BookingDetailPage> {
               ),
               Align(
                 alignment: Alignment.centerLeft,
-                child: StatusBadge(status),
+                child: StatusBadge(
+                  booking.has('checkout_on') ? 'done' : status,
+                ),
               ),
               const SizedBox(height: 12),
               Panel(
@@ -668,7 +696,13 @@ class _BookingDetailPageState extends State<BookingDetailPage> {
                       dateLabel(booking.text('starts_on')),
                     ),
                     DetailsRow('Durasi', '${booking.number('months')} bulan'),
-                    DetailsRow('Hari terakhir', lastLeaseDay(booking)),
+                    if (booking.has('checkout_on'))
+                      DetailsRow(
+                        'Checkout',
+                        dateLabel(booking.text('checkout_on')),
+                      )
+                    else
+                      DetailsRow('Hari terakhir', lastLeaseDay(booking)),
                     if (booking.has('extension_of'))
                       DetailsRow(
                         'Perpanjangan dari',
@@ -787,6 +821,11 @@ class _BookingDetailPageState extends State<BookingDetailPage> {
                         ? 'Perpanjangan mengikuti akhir masa sewa sebelumnya. SiKos sedang memeriksa periode tambahan.'
                         : 'Jadwal masih bisa diubah. SiKos akan memperbarui status setelah pemeriksaan kamar.',
                   ),
+                ),
+              if (booking.flag('can_finish'))
+                OutlinedButton(
+                  onPressed: vm.busy ? null : () => finish(booking),
+                  child: const Text('Selesaikan sewa'),
                 ),
               if (booking.flag('can_cancel')) ...[
                 const SizedBox(height: 10),
