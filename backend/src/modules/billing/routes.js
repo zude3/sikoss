@@ -7,7 +7,7 @@ import { notify } from '../notifications/routes.js';
 import { lateFee } from './lateFee.js';
 import { canRequestExtension, decideExtension, validateExtension } from './extension.js';
 import { generateCode, validatePaymentMethod } from './paymentCode.js';
-import { billingReminders } from './reminders.js';
+import { BILLING_REMINDER_LEAD_DAYS, billingReminders } from './reminders.js';
 
 const extensionStatus = `CASE e.status WHEN 'menunggu' THEN 'pending'
   WHEN 'disetujui' THEN 'approved' WHEN 'ditolak' THEN 'rejected'
@@ -223,7 +223,9 @@ export async function refreshBilling(db, cfg, current) {
     COALESCE(m.monthly_price,r.harga) AS monthly_price FROM booking b
     JOIN kamar r ON r.id=b.kamar_id LEFT JOIN booking_modul2 m ON m.booking_id=b.id
     WHERE b.status='disetujui' AND b.tgl_selesai>?`, [current]);
-  for (const booking of bookings) await ensureBills(db, booking, current);
+  // Siapkan tagihan sebelum H-3 agar pengingat bisa membuka tagihan yang sudah ada.
+  const billingThrough = addDays(current, BILLING_REMINDER_LEAD_DAYS);
+  for (const booking of bookings) await ensureBills(db, booking, billingThrough);
   for (const reminder of billingReminders) {
     const due = await sql(db, `SELECT i.id,b.user_id FROM tagihan i JOIN booking b ON b.id=i.booking_id
       WHERE b.status<>'dibatalkan' AND i.status IN ('belum_bayar','terlambat','ditolak') AND i.jatuh_tempo=?
