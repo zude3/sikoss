@@ -6,7 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
-import 'data/models/complaint_push_target.dart';
+import 'data/models/notification_push_target.dart';
+import 'data/repositories/billing_repository.dart';
 import 'data/repositories/booking_repository.dart';
 import 'data/repositories/auth_repository.dart';
 import 'data/repositories/catalog_repository.dart';
@@ -17,6 +18,7 @@ import 'data/services/firebase_messaging_service.dart';
 import 'data/services/property_links.dart';
 import 'firebase_options.dart';
 import 'ui/auth/widgets/login_page.dart';
+import 'ui/billing/widgets/billing_pages.dart';
 import 'ui/catalog/widgets/catalog_pages.dart';
 import 'ui/complaints/widgets/complaint_pages.dart';
 import 'ui/core/theme.dart';
@@ -49,9 +51,9 @@ class _SiKosAppState extends State<SiKosApp> {
   late final auth = AuthRepository(widget.baseUrl);
   final _navigator = GlobalKey<NavigatorState>();
   int? _pendingPropertyId;
-  ComplaintPushTarget? _pendingComplaintPush;
-  bool _openingComplaintPush = false;
-  StreamSubscription<ComplaintPushTarget>? _pushOpenedSubscription;
+  NotificationPushTarget? _pendingPush;
+  bool _openingPush = false;
+  StreamSubscription<NotificationPushTarget>? _pushOpenedSubscription;
   StreamSubscription<String>? _fcmRegisteredSubscription;
   StreamSubscription<String>? _fcmUnregisteredSubscription;
 
@@ -59,11 +61,11 @@ class _SiKosAppState extends State<SiKosApp> {
   void initState() {
     super.initState();
     auth.addListener(_scheduleProperty);
-    auth.addListener(_schedulePendingComplaintPush);
+    auth.addListener(_schedulePendingPush);
     auth.addListener(_syncFcmRegistration);
     if (widget.push case final push?) {
       _pushOpenedSubscription = push.openedMessages.listen(
-        _queueComplaintPush,
+        _queuePush,
         onError: _reportPushError,
       );
       _fcmRegisteredSubscription = push.registrations.listen(
@@ -81,9 +83,7 @@ class _SiKosAppState extends State<SiKosApp> {
     _readPropertyLink();
   }
 
-  Future<void> _requestPushPermission(
-    FirebaseMessagingService push,
-  ) async {
+  Future<void> _requestPushPermission(FirebaseMessagingService push) async {
     try {
       await push.requestPermission();
     } on Object catch (error, stackTrace) {
@@ -91,9 +91,9 @@ class _SiKosAppState extends State<SiKosApp> {
     }
   }
 
-  void _queueComplaintPush(ComplaintPushTarget target) {
-    _pendingComplaintPush = target;
-    _schedulePendingComplaintPush();
+  void _queuePush(NotificationPushTarget target) {
+    _pendingPush = target;
+    _schedulePendingPush();
   }
 
   void _syncFcmRegistration() {
@@ -102,9 +102,7 @@ class _SiKosAppState extends State<SiKosApp> {
     unawaited(_ensureFcmRegistration(push));
   }
 
-  Future<void> _ensureFcmRegistration(
-    FirebaseMessagingService push,
-  ) async {
+  Future<void> _ensureFcmRegistration(FirebaseMessagingService push) async {
     try {
       final registrationId = await push.ensureRegistrationToken();
       if (registrationId != null) {
@@ -149,61 +147,63 @@ class _SiKosAppState extends State<SiKosApp> {
     }
   }
 
-  void _schedulePendingComplaintPush() {
-    if (_pendingComplaintPush == null ||
-        auth.user == null ||
-        _openingComplaintPush) {
-      return;
-    }
+  void _schedulePendingPush() {
+    if (_pendingPush == null || auth.user == null || _openingPush) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || auth.user == null || _openingComplaintPush) return;
-      _openingComplaintPush = true;
+      final target = _pendingPush;
+      if (!mounted || target == null || auth.user == null || _openingPush) {
+        return;
+      }
+      _pendingPush = null;
+      _openingPush = true;
       unawaited(
-        _openPendingComplaintPush()
-            .catchError((error, stackTrace) {
-              _pendingComplaintPush = null;
-              _reportPushError(error, stackTrace);
-            })
-            .whenComplete(() => _openingComplaintPush = false),
+        _openPush(target).catchError(_reportPushError).whenComplete(() {
+          _openingPush = false;
+          if (mounted) _schedulePendingPush();
+        }),
       );
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  Future<void> _openPendingComplaintPush() async {
-    final target = _pendingComplaintPush;
+  Future<void> _openPush(NotificationPushTarget target) async {
+    final user = auth.user;
     final navigator = _navigator.currentState;
-    if (target == null || auth.user == null || navigator == null) return;
+    if (user == null || navigator == null) return;
 
     final notifications = NotificationRepository(auth.service);
-    var complaintId = target.complaintId;
+    var entityId = target.entityId;
     if (target.notificationId case final notificationId?) {
       final entry = await notifications.get(notificationId);
-      if (entry.text('module') != 'complaints') {
-        throw StateError('Notifikasi FCM bukan notifikasi komplain.');
+      if (entry.text('module') != target.module.name) {
+        throw StateError('Modul pada notifikasi FCM tidak cocok.');
       }
-      final entityId = entry.number('entity_id');
-      if (entityId < 1 || (complaintId != null && complaintId != entityId)) {
-        throw StateError('ID komplain pada notifikasi FCM tidak cocok.');
+      final inboxEntityId = entry.number('entity_id');
+      if (inboxEntityId < 1 ||
+          (entityId != null && entityId != inboxEntityId)) {
+        throw StateError('ID tujuan pada notifikasi FCM tidak cocok.');
       }
-      complaintId = entityId;
+      entityId = inboxEntityId;
     }
-    if (complaintId == null) {
-      throw const FormatException(
-        'ID komplain tidak tersedia pada notifikasi.',
-      );
+    if (entityId == null) {
+      throw const FormatException('ID tujuan tidak tersedia pada notifikasi.');
     }
+    if (!mounted || !identical(auth.user, user)) return;
 
-    _pendingComplaintPush = null;
-    navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) => ComplaintDetailPage(
-          repository: ComplaintRepository(auth.service),
-          bookings: BookingRepository(auth.service),
-          id: complaintId!,
-        ),
+    // Notifikasi dari Console dapat membawa ID tagihan tanpa entri inbox.
+    final page = switch (target.module) {
+      PushModule.billing => BillingDetailPage(
+        repository: BillingRepository(auth.service),
+        id: entityId,
+        tenantName: user.text('name'),
       ),
-    );
+      PushModule.complaints => ComplaintDetailPage(
+        repository: ComplaintRepository(auth.service),
+        bookings: BookingRepository(auth.service),
+        id: entityId,
+      ),
+    };
+    navigator.push(MaterialPageRoute<void>(builder: (_) => page));
     if (target.notificationId case final notificationId?) {
       await notifications.read(notificationId);
     }
@@ -215,7 +215,7 @@ class _SiKosAppState extends State<SiKosApp> {
         exception: error,
         stack: stackTrace,
         library: 'sikos notifications',
-        context: ErrorDescription('while opening a complaint notification'),
+        context: ErrorDescription('while opening a push notification'),
       ),
     );
   }
@@ -259,7 +259,7 @@ class _SiKosAppState extends State<SiKosApp> {
   void dispose() {
     PropertyLinks.listen(null);
     auth.removeListener(_scheduleProperty);
-    auth.removeListener(_schedulePendingComplaintPush);
+    auth.removeListener(_schedulePendingPush);
     auth.removeListener(_syncFcmRegistration);
     unawaited(_pushOpenedSubscription?.cancel());
     unawaited(_fcmRegisteredSubscription?.cancel());

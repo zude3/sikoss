@@ -5,7 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import '../models/complaint_push_target.dart';
+import '../models/notification_push_target.dart';
 import 'device_service.dart';
 
 @pragma('vm:entry-point')
@@ -22,7 +22,7 @@ class FirebaseMessagingService {
 
   final FirebaseMessaging _messaging;
   final DeviceService _device;
-  final _openedMessages = StreamController<ComplaintPushTarget>.broadcast();
+  final _openedMessages = StreamController<NotificationPushTarget>.broadcast();
   final _registrationMessages = StreamController<String>.broadcast();
   final _unregistrationMessages = StreamController<String>.broadcast();
   StreamSubscription<RemoteMessage>? _foregroundSubscription;
@@ -32,7 +32,7 @@ class FirebaseMessagingService {
   String? _currentRegistrationToken;
   bool _started = false;
 
-  Stream<ComplaintPushTarget> get openedMessages => _openedMessages.stream;
+  Stream<NotificationPushTarget> get openedMessages => _openedMessages.stream;
   Stream<String> get registrations => _registrationMessages.stream;
   Stream<String> get unregistrations => _unregistrationMessages.stream;
   String? get currentRegistrationToken => _currentRegistrationToken;
@@ -71,13 +71,10 @@ class FirebaseMessagingService {
     // Compatibility: Firebase Messaging 17 exposes the FCM registration
     // token through getToken/onTokenRefresh for Firebase Admin targeting.
     // ignore: deprecated_member_use
-    _tokenRefreshSubscription = _messaging.onTokenRefresh.listen(
-      (token) {
-        _currentRegistrationToken = token;
-        _registrationMessages.add(token);
-      },
-      onError: _reportStreamError,
-    );
+    _tokenRefreshSubscription = _messaging.onTokenRefresh.listen((token) {
+      _currentRegistrationToken = token;
+      _registrationMessages.add(token);
+    }, onError: _reportStreamError);
     _unregisteredSubscription = _messaging.onUnregistered.listen((
       installationId,
     ) {
@@ -85,6 +82,9 @@ class FirebaseMessagingService {
       if (token != null) _unregistrationMessages.add(token);
       _currentRegistrationToken = null;
     }, onError: _reportStreamError);
+    // Proses ketukan yang membuka aplikasi sebelum menunggu registrasi perangkat.
+    final initialMessage = await _messaging.getInitialMessage();
+    if (initialMessage != null) _emitOpenedMessage(initialMessage);
     try {
       await ensureRegistrationToken();
     } on FirebaseException {
@@ -92,8 +92,6 @@ class FirebaseMessagingService {
     } on PlatformException {
       // Reported by ensureRegistrationToken.
     }
-    final initialMessage = await _messaging.getInitialMessage();
-    if (initialMessage != null) _emitOpenedMessage(initialMessage);
   }
 
   Future<void> dispose() async {
@@ -107,7 +105,7 @@ class FirebaseMessagingService {
   }
 
   Future<void> _showForeground(RemoteMessage message) async {
-    final target = ComplaintPushTarget.fromData(message.data);
+    final target = NotificationPushTarget.fromData(message.data);
     final notificationId = target?.notificationId;
     final title = message.notification?.title;
     final body = message.notification?.body;
@@ -115,18 +113,27 @@ class FirebaseMessagingService {
       _reportInvalidMessage(message);
       return;
     }
-    final displayId = notificationId ??
-        (message.messageId?.hashCode.abs() ?? DateTime.now().millisecondsSinceEpoch & 0x7fffffff);
+    final displayId =
+        notificationId ??
+        (message.messageId?.hashCode.abs() ??
+            DateTime.now().millisecondsSinceEpoch & 0x7fffffff);
     await _device.showNotification(
       displayId,
       title ?? 'Pembaruan SiKos',
       body ?? 'Ada pembaruan pada akun Anda.',
+      billId: notificationId == null && target?.module == PushModule.billing
+          ? target?.entityId
+          : null,
     );
   }
 
   void _emitOpenedMessage(RemoteMessage message) {
-    if (message.data['module'] != 'complaints') return;
-    final target = ComplaintPushTarget.fromData(message.data);
+    if (!PushModule.values.any(
+      (module) => module.name == message.data['module'],
+    )) {
+      return;
+    }
+    final target = NotificationPushTarget.fromData(message.data);
     if (target == null) {
       _reportInvalidMessage(message);
       return;
@@ -138,7 +145,7 @@ class FirebaseMessagingService {
     FlutterError.reportError(
       FlutterErrorDetails(
         exception: const FormatException(
-          'Payload FCM komplain tidak memiliki module atau ID yang valid.',
+          'Payload FCM tidak memiliki tujuan atau ID yang valid.',
         ),
         library: 'sikos notifications',
         context: ErrorDescription(

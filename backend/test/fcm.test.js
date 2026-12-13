@@ -69,6 +69,26 @@ test('FCM outbox sends one privacy-safe complaint push and marks it sent', async
   assert.equal(database.prepare(`SELECT last_seen_at FROM fcm_devices WHERE id=1`).get().last_seen_at === null, false);
 });
 
+test('billing push routes to the bill without exposing payment details', async () => {
+  const { database, pool } = fixture();
+  database.prepare("UPDATE notifications SET module='billing',entity_id=17,title='Pembayaran lunas',message='Rp1.414.000' WHERE id=10").run();
+  database.prepare("INSERT INTO fcm_devices VALUES (1,1,'valid-token','android',NULL),(2,2,'other-token','android',NULL)").run();
+  const sender = {
+    async sendEachForMulticast(message) {
+      assert.deepEqual(message.tokens, ['valid-token']);
+      assert.equal(message.data.module, 'billing');
+      assert.equal(message.data.billId, '17');
+      assert.equal(message.data.notificationId, '10');
+      assert.ok(!('complaintId' in message.data));
+      assert.equal(message.notification.title, 'Pembaruan tagihan SiKos');
+      assert.equal(message.notification.body, 'Buka SiKos untuk melihat detail tagihan Anda.');
+      return { failureCount: 0, responses: [{ success: true }] };
+    },
+  };
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.equal(database.prepare('SELECT status FROM fcm_outbox WHERE id=3').get().status, 'sent');
+});
+
 test('invalid FCM registration tokens are removed and do not retry', async () => {
   const { database, pool } = fixture();
   database.prepare(`INSERT INTO fcm_devices VALUES (1,1,'invalid-fcm-token','android',NULL)`).run();

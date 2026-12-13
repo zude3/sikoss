@@ -53,16 +53,17 @@ export async function processFcmOutbox(db, cfg, sender = null) {
     }
 
     const tokens = devices.map(device => device.registration_id);
+    const billing = job.module === 'billing';
     try {
       const response = await messaging.sendEachForMulticast({
         tokens,
         notification: {
-          title: job.title,
-          body: 'Ada pembaruan pada komplain Anda.',
+          title: billing ? 'Pembaruan tagihan SiKos' : job.title,
+          body: billing ? 'Buka SiKos untuk melihat detail tagihan Anda.' : 'Ada pembaruan pada komplain Anda.',
         },
         data: {
           module: String(job.module),
-          complaintId: String(job.entity_id),
+          [billing ? 'billId' : 'complaintId']: String(job.entity_id),
           notificationId: String(job.notification_id),
           eventKey: job.event_key ?? '',
         },
