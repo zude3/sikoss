@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { id, missing } from '../../errors.js';
 import { one, sql } from '../../db/index.js';
+import { billingReminderFor } from '../billing/reminders.js';
 
 export async function notify(db, userId, module, entityId, title, message, key = null) {
   await sql(db, 'INSERT INTO notifications (user_id,module,entity_id,title,message,event_key,created_at) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE id=id',
     [userId, module, entityId, title, message, key]);
-  if (module !== 'complaints' && module !== 'billing') return;
+  if (module !== 'complaints' && !(module === 'billing' && billingReminderFor(key, entityId))) return;
   const notification = await one(db, `SELECT id FROM notifications
     WHERE user_id=? AND module=? AND entity_id=? AND
       ((? IS NULL AND event_key IS NULL) OR event_key=?)
