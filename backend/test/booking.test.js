@@ -275,6 +275,41 @@ test('canceling a pending extension allows a new request for the same room and p
   assert.equal(database.prepare('SELECT tgl_selesai FROM booking WHERE id=41').get().tgl_selesai, checkout);
 });
 
+test('a room booked after an extension request causes rejection without a new bill', async t => {
+  const { current, checkout, database, pool, request } = await bookingFixture(t);
+  database.prepare("UPDATE booking SET status='dibatalkan' WHERE id=?").run(43);
+
+  const extension = await request('/41/extensions', {
+    method: 'POST',
+    body: { months: 1 },
+  });
+  assert.equal(extension.status, 201);
+  assert.equal(extension.body.starts_on, checkout);
+  assert.equal(extension.body.status, 'pending');
+
+  const competingBooking = { id: 42, type_id: 11 };
+  database.prepare('UPDATE booking_modul2 SET decision_due_at=? WHERE booking_id IN (?,?)')
+    .run('2000-01-01 00:00:00', competingBooking.id, extension.body.id);
+
+  const billed = [];
+  const createBill = async (_connection, booking) => { billed.push(booking.id); };
+  await decideBooking(pool, competingBooking, current, createBill);
+  await decideBooking(pool, extension.body, current, createBill);
+
+  const booking = database.prepare('SELECT status,alasan_penolakan FROM booking WHERE id=?');
+  assert.equal(booking.get(competingBooking.id).status, 'disetujui');
+  assert.equal(booking.get(extension.body.id).status, 'ditolak');
+  assert.match(booking.get(extension.body.id).alasan_penolakan, /jadwal bentrok/i);
+  assert.deepEqual(billed, [competingBooking.id]);
+
+  const push = database.prepare(`SELECT n.user_id,n.title,n.event_key,o.status
+    FROM fcm_outbox o JOIN notifications n ON n.id=o.notification_id
+    WHERE n.module='booking' AND n.entity_id=?`).all(extension.body.id);
+  assert.deepEqual(push.map(row => [row.user_id, row.title, row.event_key, row.status]), [
+    [1, 'Perpanjangan sewa ditolak', `booking:${extension.body.id}:rejected`, 'pending'],
+  ]);
+});
+
 test('a failed approval rolls back the decision and its push before a safe retry', async t => {
   const { current, database, pool, request } = await bookingFixture(t);
   const created = await request('/', {
