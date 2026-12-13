@@ -1,7 +1,7 @@
 import { applicationDefault, cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getMessaging } from 'firebase-admin/messaging';
 
-let messaging;
+let messaging = null;
 
 export function getFcmMessaging() {
   if (messaging) return messaging;

@@ -21,6 +21,14 @@ async function waitForReviewDevice(db, jobId) {
     last_error_code='reviews/no-device' WHERE id=?`, [60, jobId]);
 }
 
+function errorCode(error) {
+  const code = String(error?.code ?? error?.name ?? 'messaging/send-failed');
+  const message = typeof error?.message === 'string'
+    ? `:${error.message}`
+    : '';
+  return (code + message).slice(0, 80);
+}
+
 export async function processFcmOutbox(db, cfg, sender = null) {
   if (!cfg.fcmEnabled) return 0;
 
@@ -139,8 +147,7 @@ export async function processFcmOutbox(db, cfg, sender = null) {
         }
       }
     } catch (error) {
-      await retryOutboxJob(db, job.id, job.attempts + 1,
-        String(error?.code ?? error?.name ?? 'messaging/send-failed').slice(0, 80));
+      await retryOutboxJob(db, job.id, job.attempts + 1, errorCode(error));
     }
   }
 

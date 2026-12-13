@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:intl/date_symbol_data_local.dart';
-import 'package:sikos/data/models/complaint_push_target.dart';
+import 'package:sikos/data/models/push_target.dart';
 import 'package:sikos/data/models/review_push_target.dart';
 import 'package:sikos/data/services/firebase_messaging_service.dart';
 import 'package:sikos/main.dart';
@@ -24,7 +24,10 @@ class TestReviewPush extends Fake implements FirebaseMessagingService {
   @override
   Stream<ReviewPushTarget> get reviewOpenedMessages => opened.stream;
   @override
-  Stream<ComplaintPushTarget> get openedMessages => const Stream.empty();
+  Stream<PushTarget> get openedMessages => const Stream.empty();
+  @override
+  Stream<({PushTarget target, String title})> get catalogBanners =>
+      const Stream.empty();
   @override
   Stream<String> get registrations => const Stream.empty();
   @override
