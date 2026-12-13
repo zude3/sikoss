@@ -91,7 +91,14 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
       case 'booking':
         push(BookingDetailPage(repository: bookings, id: id));
       case 'billing':
-        push(BillingDetailPage(repository: billing, id: id));
+        // M3
+        push(
+          BillingDetailPage(
+            repository: billing,
+            id: id,
+            tenantName: widget.auth.user!.text('name'),
+          ),
+        );
       case 'complaints':
         push(
           ComplaintDetailPage(
@@ -214,7 +221,11 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
         reviews: reviews,
       ),
       2 => BookingListPage(repository: bookings, onSearch: () => select(1)),
-      3 => BillingListPage(repository: billing),
+      // M3
+      3 => BillingListPage(
+        repository: billing,
+        tenantName: widget.auth.user!.text('name'),
+      ),
       _ => ComplaintListPage(
         repository: complaints,
         bookings: bookings,

@@ -9,7 +9,10 @@ import { decideBooking } from '../src/modules/booking/routes.js';
 import { ensureBills, refreshBilling } from '../src/modules/billing/routes.js';
 import { refreshComplaints } from '../src/modules/complaints/routes.js';
 
-const cfg = { ...config(), demo: true };
+const cfg = {
+  ...config(), demo: true, lateFeePercentPerDay: 1, lateFeeMaxPercent: 10,
+  extensionMaxDays: 14, extensionApproveDays: 7, paymentCodeTtlMinutes: 1440,
+};
 const pool = createPool();
 const connection = await pool.getConnection().catch(async error => {
   await pool.end();
@@ -142,9 +145,87 @@ try {
   const bill = invoices.find(row => row.booking_id === booking.id);
   assert.ok(bill);
   const billPath = '/api/bills/' + bill.id;
+  const quotePath = billPath + '/quote?date=' + current;
+  const extensionsPath = billPath + '/extensions';
+  const codesPath = billPath + '/payment-codes';
+  const oldDue = addDays(current, -3);
+  await sql(db, 'UPDATE tagihan SET jatuh_tempo=? WHERE id=?', [oldDue, bill.id]);
+  const quote = await call(quotePath, owner);
+  assert.equal(quote.late_days, 3);
+  assert.equal(quote.total_due, 1_030_000);
+  await call(billPath + '/quote?date=' + addDays(current, -1), { ...owner, status: 400 });
+  for (const path of [billPath, quotePath, extensionsPath, codesPath, billPath + '/proof']) {
+    await call(path, { ...outsider, status: 404 });
+  }
+
+  function requestExtension(days) {
+    return call(extensionsPath, {
+      ...owner, method: 'POST', status: 201,
+      body: { requested_due_on: addDays(oldDue, days), reason: 'Menunggu gaji bulanan' },
+    });
+  }
+  function createCode(method) {
+    return call(codesPath, { ...owner, method: 'POST', status: 201, body: { method } });
+  }
+  async function processExtension(request) {
+    await sql(db, 'UPDATE perpanjangan_tagihan SET process_after=UTC_TIMESTAMP(3) WHERE id=?', [request.id]);
+    await refreshBilling(db, cfg, current);
+    return (await call(extensionsPath, owner)).find(row => row.id === request.id);
+  }
+
+  const firstCode = await createCode('transfer_bank');
+  assert.match(firstCode.code, /^\d{12}$/);
+  assert.equal(firstCode.method, 'bank_transfer');
+  assert.equal(firstCode.amount, quote.total_due);
+  assert.ok(firstCode.seconds_left > 0);
+  await call(codesPath + '/' + firstCode.id, { ...outsider, method: 'DELETE', status: 404 });
+  await call(codesPath, { ...outsider, method: 'POST', status: 404, body: { method: 'ewallet' } });
+  cfg.billingSimulationUsers = [signedIn.user.id];
+  const rejectedExtension = await requestExtension(8);
+  assert.equal(rejectedExtension.status, 'pending');
+  await call(extensionsPath + '/' + rejectedExtension.id, { ...outsider, method: 'DELETE', status: 404 });
+  await call(extensionsPath, { ...owner, method: 'POST', status: 409,
+    body: { requested_due_on: addDays(oldDue, 7), reason: rejectedExtension.reason } });
+  assert.equal((await processExtension(rejectedExtension)).status, 'rejected');
+  assert.equal((await call(billPath, owner)).due_on, oldDue);
+
+  const cancelledExtension = await requestExtension(5);
+  await call(extensionsPath + '/' + cancelledExtension.id, { ...owner, method: 'DELETE', status: 204 });
+  assert.equal((await call(extensionsPath, owner))[0].status, 'cancelled');
+  const approvedExtension = await requestExtension(7);
+  assert.equal((await processExtension(approvedExtension)).status, 'approved');
+  const adjustedBill = await call(billPath, owner);
+  assert.equal(adjustedBill.due_on, addDays(oldDue, 7));
+  assert.equal(adjustedBill.can_extend, false);
+  assert.equal(adjustedBill.late_fee, 0);
+  assert.equal((await call(quotePath, owner)).total_due, 1_000_000);
+  assert.equal((await call(codesPath, owner))[0].amount_changed, true);
+
+  const replacement = await createCode('ewallet');
+  assert.notEqual(replacement.code, firstCode.code);
+  assert.equal(replacement.amount, 1_000_000);
+  assert.deepEqual((await call(codesPath, owner)).map(row => row.status), ['active', 'cancelled']);
+  await call(codesPath + '/' + replacement.id, { ...owner, method: 'DELETE', status: 204 });
+  await call(codesPath + '/' + replacement.id, { ...owner, method: 'DELETE', status: 409 });
+  assert.equal((await call(codesPath, owner))[0].status, 'cancelled');
+  const expiring = await createCode('ewallet');
+  await sql(db, "UPDATE kode_pembayaran SET kedaluwarsa_at=UTC_TIMESTAMP(3) WHERE id=?", [expiring.id]);
+  const [expired] = await call(codesPath, owner);
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.seconds_left, 0);
+  await refreshBilling(db, cfg, current);
+  assert.equal((await one(db, 'SELECT status FROM kode_pembayaran WHERE id=?', [expiring.id])).status, 'kedaluwarsa');
+  const toUse = await createCode('transfer_bank');
   for (const status of ['rejected', 'accepted']) {
     await call(billPath + '/proof', { ...owner, method: 'PUT', body: form(), status: 204 });
     assert.deepEqual(await call(billPath + '/proof', owner), png);
+    const [used] = await call(codesPath, owner);
+    assert.equal(used.id, toUse.id);
+    assert.equal(used.status, 'used');
+    assert.equal((await call(billPath, owner)).used_payment_code, toUse.code);
+    const frozen = await call(billPath + '/quote?date=' + addDays(current, 12), owner);
+    assert.equal(frozen.frozen, true);
+    assert.equal(frozen.total_due, toUse.amount);
     await sql(db, 'UPDATE bukti_pembayaran SET process_after=UTC_TIMESTAMP(3) WHERE tagihan_id=?', [bill.id]);
     cfg.billingSimulationUsers = [other.user.id];
     await refreshBilling(db, cfg, current);
@@ -153,6 +234,7 @@ try {
     await refreshBilling(db, cfg, current);
     assert.equal((await call(billPath, owner)).proof_status, status);
   }
+  await call(quotePath, { ...owner, status: 409 });
   await call(billPath + '/proof', { ...owner, method: 'DELETE', status: 409 });
   await call('/api/bookings/' + booking.id + '?version=' + approved.version, { ...owner, method: 'DELETE', status: 204 });
   const cancelled = await call('/api/bookings/' + booking.id, owner);
@@ -160,7 +242,7 @@ try {
   assert.equal(cancelled.version, 3);
   assert.equal(cancelled.timeline.length, 4);
   assert.equal((await call(billPath, owner)).status, 'paid');
-  console.log('M3: tagihan, unggah bukti, penolakan, unggah ulang, dan lunas lulus.');
+  console.log('M3: tagihan, simulasi, perpanjangan, kode, bukti, dan lunas lulus.');
 
   async function lease(start) {
     return (await sql(db, "INSERT INTO booking (user_id,kamar_id,tgl_mulai,tgl_selesai,durasi_bulan,status) VALUES (?,?,?,?,1,'disetujui')",
