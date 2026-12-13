@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "726296716418",
+    "project_id": "sikos-tb",
+    "storage_bucket": "sikos-tb.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:726296716418:android:94e81abeea26e7822ec09b",
+        "android_client_info": {
+          "package_name": "id.sikos.sikos"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB6gtRXU3pcTOYQCEpVrozlKJg8NW3I3Z0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

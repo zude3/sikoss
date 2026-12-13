@@ -13,7 +13,10 @@ async function fixture(t) {
     CREATE TABLE users (id INTEGER PRIMARY KEY, nama TEXT);
     CREATE TABLE kos (id INTEGER PRIMARY KEY, nama TEXT);
     CREATE TABLE kamar (id INTEGER PRIMARY KEY, kos_id INTEGER, nomor TEXT);
-    CREATE TABLE booking (id INTEGER PRIMARY KEY, kamar_id INTEGER, user_id INTEGER);
+    CREATE TABLE booking (
+      id INTEGER PRIMARY KEY, kamar_id INTEGER, user_id INTEGER, status TEXT,
+      tgl_mulai TEXT, tgl_selesai TEXT
+    );
     CREATE TABLE komplain (
       id INTEGER PRIMARY KEY, user_id INTEGER, booking_id INTEGER, kategori TEXT, kategori_detail TEXT,
       deskripsi TEXT, status TEXT, dikonfirmasi INTEGER, tgl_konfirmasi TEXT,
@@ -24,10 +27,14 @@ async function fixture(t) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, komplain_id INTEGER, status TEXT, catatan TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, module TEXT, entity_id INTEGER,
+      title TEXT, message TEXT, event_key TEXT UNIQUE, created_at TEXT
+    );
     INSERT INTO users VALUES (1,'Penyewa satu'),(2,'Penyewa dua');
     INSERT INTO kos VALUES (1,'Kos Dahlia');
     INSERT INTO kamar VALUES (1,1,'A-03');
-    INSERT INTO booking VALUES (1,1,1);
+    INSERT INTO booking VALUES (1,1,1,'disetujui','2026-01-01','2027-01-01');
     INSERT INTO komplain VALUES
       (7,1,1,'air','Air & pipa','Keran bocor','selesai',0,NULL,NULL,NULL,CURRENT_TIMESTAMP,NULL);
   `);
@@ -41,6 +48,7 @@ async function fixture(t) {
       const query = database.prepare(statement
         .replace(/\s+FOR UPDATE\b/g, '')
         .replaceAll(secondsFromNowSql, "datetime('now', '+' || CAST(? AS TEXT) || ' seconds')")
+        .replaceAll('ON DUPLICATE KEY UPDATE id=id', 'ON CONFLICT DO NOTHING')
         .replaceAll('UTC_TIMESTAMP(3)', 'CURRENT_TIMESTAMP'));
       if (/^\s*SELECT\b/i.test(statement)) return [query.all(...params)];
       const result = query.run(...params);
@@ -104,4 +112,31 @@ test('reporting incomplete work requires a ready complaint, its owner, and a rea
   });
   assert.equal(notReady.status, 409);
   assert.equal(database.prepare('SELECT COUNT(*) AS count FROM komplain_log').get().count, 0);
+});
+
+test('creating a duplicate complaint is rejected while the matching complaint is active', async t => {
+  const { database, request } = await fixture(t);
+  database.prepare("UPDATE komplain SET status='diproses' WHERE id=7").run();
+
+  const result = await request('/', {
+    method: 'POST',
+    body: { booking_id: 1, category: 'Air & pipa', description: '  KERAN BOCOR  ' },
+  });
+
+  assert.equal(result.status, 409);
+  assert.equal(result.data.error.message, 'Komplain serupa masih dalam penanganan. Periksa komplain yang sedang berjalan.');
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM komplain').get().count, 1);
+});
+
+test('a completed complaint does not block a new matching complaint', async t => {
+  const { database, request } = await fixture(t);
+
+  const result = await request('/', {
+    method: 'POST',
+    body: { booking_id: 1, category: 'Air & pipa', description: 'Keran bocor' },
+  });
+
+  assert.equal(result.status, 201);
+  assert.equal(result.data.description, 'Keran bocor');
+  assert.equal(database.prepare('SELECT COUNT(*) AS count FROM komplain').get().count, 2);
 });

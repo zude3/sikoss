@@ -11,6 +11,7 @@ import '../../../data/repositories/complaint_repository.dart';
 import '../../../data/repositories/notification_repository.dart';
 import '../../../data/repositories/review_repository.dart';
 import '../../../data/services/device_service.dart';
+import '../../../data/services/firebase_messaging_service.dart';
 import '../../../domain/models/record.dart';
 import '../../auth/widgets/login_page.dart';
 import '../../billing/widgets/billing_pages.dart';
@@ -26,8 +27,9 @@ import '../../reviews/widgets/review_home_page.dart';
 import '../../reviews/widgets/review_pages.dart';
 
 class SiKosShell extends StatefulWidget {
-  const SiKosShell(this.auth, {super.key});
+  const SiKosShell(this.auth, {super.key, this.push});
   final AuthRepository auth;
+  final FirebaseMessagingService? push;
   @override
   State<SiKosShell> createState() => _SiKosShellState();
 }
@@ -129,9 +131,20 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
 
   Future<void> openInbox() async {
     try {
-      await DeviceService().enableNotifications();
-    } on PlatformException {
-      // Permission is optional for the in-app inbox.
+      if (widget.push case final push?) {
+        await push.requestPermission();
+      } else {
+        await DeviceService().enableNotifications();
+      }
+    } on PlatformException catch (error, stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'sikos notifications',
+          context: ErrorDescription('while requesting notification permission'),
+        ),
+      );
     } on MissingPluginException {
       // The in-app inbox works outside Android too.
     }

@@ -59,8 +59,14 @@ export function complaintRoutes(db, cfg, currentDate) {
     const current = currentDate();
     const complaintId = await transaction(db, async conn => {
       const lease = await one(conn, `SELECT id FROM booking WHERE id=? AND user_id=? AND status='disetujui'
-        AND tgl_mulai<=? AND tgl_selesai>?`, [bookingId, req.user.id, current, current]);
+        AND tgl_mulai<=? AND tgl_selesai>? FOR UPDATE`, [bookingId, req.user.id, current, current]);
       if (!lease) throw conflict('Komplain memerlukan sewa aktif.');
+      const duplicate = await one(conn, `SELECT id FROM komplain
+        WHERE booking_id=? AND user_id=? AND status IN ('diterima','diproses')
+          AND (kategori_detail=? OR (kategori_detail IS NULL AND kategori=?))
+          AND LOWER(TRIM(deskripsi))=LOWER(TRIM(?))
+        LIMIT 1`, [bookingId, req.user.id, category, categories[category] ?? 'lainnya', description]);
+      if (duplicate) throw conflict('Komplain serupa masih dalam penanganan. Periksa komplain yang sedang berjalan.');
       const result = await sql(conn, `INSERT INTO komplain (user_id,booking_id,kategori,kategori_detail,deskripsi,process_after)
         VALUES (?,?,?,?,?,${secondsFromNowSql})`,
         [req.user.id, bookingId, categories[category] ?? 'lainnya', category, description, cfg.delay]);
