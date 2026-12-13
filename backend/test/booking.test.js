@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import express from 'express';
 import { addDays, addMonths, today } from '../src/modules/booking/calendar.js';
 import { secondsFromNowSql } from '../src/db/index.js';
-import { bookingRoutes, decideBooking } from '../src/modules/booking/routes.js';
+import { bookingRoutes, decideBooking, dueBookings } from '../src/modules/booking/routes.js';
+
+const decisionMigration = readFileSync(new URL('../migrations/022_booking_decision_v2.sql', import.meta.url), 'utf8');
 
 async function bookingFixture(t) {
   const database = new DatabaseSync(':memory:');
@@ -58,6 +61,7 @@ async function bookingFixture(t) {
   insertBooking.run(44, 1, 'disetujui', addMonths(current, -1), current);
   database.exec(`INSERT INTO booking_modul2 (booking_id,user_id,version,monthly_price,history)
     VALUES (41,1,2,900000,'[]'),(42,2,0,900000,'[]'),(43,1,2,900000,'[]'),(44,1,1,900000,'[]')`);
+  database.exec(decisionMigration);
 
   const connection = {
     async query() {},
@@ -214,6 +218,8 @@ test('changing a pending booking updates its date and version without duplicatin
   });
   assert.equal(created.status, 201);
   const path = '/' + created.body.id;
+  database.prepare('UPDATE booking_modul2 SET decision_due_at=?,decision_due_at_v2=NULL WHERE booking_id=?')
+    .run('2000-01-01 00:00:00', created.body.id);
   const monthEnd = addDays(addMonths(current, 3), -1);
   const change = {
     method: 'PATCH',
@@ -225,8 +231,11 @@ test('changing a pending booking updates its date and version without duplicatin
   assert.equal(edited.body.ends_on, addMonths(monthEnd, 1));
   assert.equal(edited.body.version, created.body.version + 1);
   assert.equal((await request(path, change)).status, 409);
-  const latest = database.prepare('SELECT history,version FROM booking_modul2 WHERE booking_id=?').get(created.body.id);
+  const latest = database.prepare(`SELECT history,version,decision_due_at,decision_due_at_v2
+    FROM booking_modul2 WHERE booking_id=?`).get(created.body.id);
   assert.equal(latest.version, edited.body.version);
+  assert.equal(latest.decision_due_at, null);
+  assert.ok(latest.decision_due_at_v2);
   assert.deepEqual(JSON.parse(latest.history).map(entry => entry.note),
     ['Pengajuan diterima. Ketersediaan kamar akan diperiksa.', 'Tanggal masuk diperbarui.']);
   assert.equal(database.prepare('SELECT COUNT(*) AS total FROM notifications WHERE entity_id=?').get(created.body.id).total, 1);
@@ -266,6 +275,8 @@ test('canceling a pending extension allows a new request for the same room and p
   assert.equal(duplicate.status, 409);
   const cancellation = await request(`/${first.body.id}?version=0`, { method: 'DELETE' });
   assert.equal(cancellation.status, 204);
+  const cancelledDeadline = database.prepare('SELECT decision_due_at_v2 FROM booking_modul2 WHERE booking_id=?');
+  assert.equal(cancelledDeadline.get(first.body.id).decision_due_at_v2, null);
 
   const alternative = await request('/41/extensions', { ...form, key: 'replacement-extension' });
   assert.equal(alternative.status, 201);
@@ -288,8 +299,10 @@ test('a room booked after an extension request causes rejection without a new bi
   assert.equal(extension.body.status, 'pending');
 
   const competingBooking = { id: 42, type_id: 11 };
-  database.prepare('UPDATE booking_modul2 SET decision_due_at=? WHERE booking_id IN (?,?)')
-    .run('2000-01-01 00:00:00', competingBooking.id, extension.body.id);
+  const due = '2000-01-01 00:00:00';
+  database.prepare('UPDATE booking_modul2 SET decision_due_at=? WHERE booking_id=?').run(due, competingBooking.id);
+  database.prepare('UPDATE booking_modul2 SET decision_due_at_v2=? WHERE booking_id=?').run(due, extension.body.id);
+  assert.deepEqual((await dueBookings(pool)).map(({ id }) => id), [competingBooking.id, extension.body.id]);
 
   const billed = [];
   const createBill = async (_connection, booking) => { billed.push(booking.id); };
@@ -318,10 +331,10 @@ test('a failed approval rolls back the decision and its push before a safe retry
   });
   assert.equal(created.status, 201);
   const id = created.body.id;
-  database.prepare('UPDATE booking_modul2 SET decision_due_at=? WHERE booking_id=?')
+  database.prepare('UPDATE booking_modul2 SET decision_due_at_v2=? WHERE booking_id=?')
     .run('2000-01-01 00:00:00', id);
   const status = database.prepare('SELECT status FROM booking WHERE id=?');
-  const decision = database.prepare('SELECT version,decision_due_at FROM booking_modul2 WHERE booking_id=?');
+  const decision = database.prepare('SELECT version,decision_due_at,decision_due_at_v2 FROM booking_modul2 WHERE booking_id=?');
   const alerts = database.prepare('SELECT event_key FROM notifications WHERE entity_id=? ORDER BY id');
   const queued = database.prepare('SELECT COUNT(*) AS total FROM fcm_outbox');
 
@@ -330,7 +343,8 @@ test('a failed approval rolls back the decision and its push before a safe retry
   }), /Tagihan belum bisa dibuat/);
   assert.equal(status.get(id).status, 'menunggu');
   assert.equal(decision.get(id).version, 0);
-  assert.equal(decision.get(id).decision_due_at, '2000-01-01 00:00:00');
+  assert.equal(decision.get(id).decision_due_at, null);
+  assert.equal(decision.get(id).decision_due_at_v2, '2000-01-01 00:00:00');
   assert.deepEqual(alerts.all(id).map(row => row.event_key), [null]);
   assert.equal(queued.get().total, 0);
 
@@ -344,12 +358,13 @@ test('a failed approval rolls back the decision and its push before a safe retry
   assert.equal(billed, 1);
   assert.equal(status.get(id).status, 'disetujui');
   assert.equal(decision.get(id).decision_due_at, null);
+  assert.equal(decision.get(id).decision_due_at_v2, null);
   assert.deepEqual(alerts.all(id).map(row => row.event_key), [null, `booking:${id}:approved`]);
   assert.equal(queued.get().total, 1);
 });
 
 test('early checkout returns the room and enables reviews even on move-in day', async t => {
-  const { current, checkout, database, request } = await bookingFixture(t);
+  const { current, checkout, database, pool, request } = await bookingFixture(t);
   const action = { method: 'POST', body: { version: 2 } };
   assert.equal((await request('/41/finish', { ...action, user: 2 })).status, 404);
   assert.equal((await request('/43/finish', action)).status, 409);
@@ -379,4 +394,21 @@ test('early checkout returns the room and enables reviews even on move-in day', 
   database.prepare("UPDATE booking SET status='dibatalkan' WHERE id=43").run();
   const route = '/availability?room_id=11&starts_on=' + current + '&months=1';
   assert.equal((await request(route)).body.available, true);
+
+  const replacement = await request('/', {
+    method: 'POST', user: 2, body: { type_id: 11, starts_on: current, months: 1 },
+  });
+  assert.equal(replacement.status, 201);
+  const newId = replacement.body.id;
+  database.prepare('UPDATE booking_modul2 SET decision_due_at_v2=? WHERE booking_id=?')
+    .run('2000-01-01 00:00:00', newId);
+  const legacyCandidate = database.prepare(`SELECT m.booking_id FROM booking_modul2 m JOIN booking b ON b.id=m.booking_id
+    WHERE m.booking_id=? AND b.status='menunggu' AND m.decision_due_at<=CURRENT_TIMESTAMP`).get(newId);
+  assert.equal(legacyCandidate, undefined);
+  const [candidate] = await dueBookings(pool);
+  assert.equal(candidate.id, newId);
+  await decideBooking(pool, candidate, current, async () => {});
+  const approved = await request('/?status=approved', { user: 2 });
+  assert.equal(approved.status, 200);
+  assert.ok(approved.body.some(booking => booking.id === newId));
 });

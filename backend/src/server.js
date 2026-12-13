@@ -7,6 +7,7 @@ const cfg = config();
 const db = createPool();
 try {
   await one(db, 'SELECT 1 FROM schema_migrations LIMIT 1');
+  await one(db, 'SELECT decision_due_at_v2 FROM booking_modul2 LIMIT 0');
 } catch (error) {
   console.error('Koneksi atau skema MySQL belum siap:', error.code ?? error.name, '| Jalankan npm run migrate setelah konfigurasi.');
   await db.end();
