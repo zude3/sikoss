@@ -17,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val notificationChannel = "sikos_updates"
     private val notificationIdExtra = "id.sikos.sikos.NOTIFICATION_ID"
+    private val notificationDataExtra = "id.sikos.sikos.NOTIFICATION_DATA"
     private var deviceChannel: MethodChannel? = null
     private var linkChannel: MethodChannel? = null
     private var pendingLink: String? = null
@@ -74,6 +75,12 @@ class MainActivity : FlutterActivity() {
                         val id = intent.getIntExtra(notificationIdExtra, -1)
                         intent.removeExtra(notificationIdExtra)
                         result.success(id.takeIf { it > 0 })
+                    }
+                    "takeNotificationData" -> {
+                        val data = intent.getStringExtra(notificationDataExtra)
+                        intent.removeExtra(notificationDataExtra)
+                        if (data != null) intent.removeExtra(notificationIdExtra)
+                        result.success(data)
                     }
                     "calendar" -> {
                         val start = call.argument<Number>("start")?.toLong()
@@ -134,6 +141,9 @@ class MainActivity : FlutterActivity() {
                             val open = Intent(this, MainActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                 .putExtra(notificationIdExtra, id)
+                            call.argument<String>("data")?.let {
+                                open.putExtra(notificationDataExtra, it)
+                            }
                             val pending = PendingIntent.getActivity(this, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                             val item = Notification.Builder(this, notificationChannel)
                                 .setSmallIcon(android.R.drawable.ic_dialog_info)

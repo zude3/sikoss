@@ -27,6 +27,25 @@ void main() {
     expect(booking?.notificationId, isNull);
   });
 
+  test('review pushes accept legacy snake-case identifiers', () {
+    final target = ReviewPushTarget.fromData({
+      'module': 'reviews',
+      'booking_id': '42',
+      'notification_id': '50',
+    });
+    expect(target?.bookingId, 42);
+    expect(target?.notificationId, 50);
+
+    expect(
+      ReviewPushTarget.fromData({
+        'module': 'reviews',
+        'bookingId': '42',
+        'booking_id': '43',
+      }),
+      isNull,
+    );
+  });
+
   test('review pushes reject unrelated modules and malformed identifiers', () {
     expect(
       ReviewPushTarget.fromData({'module': 'complaints', 'bookingId': '42'}),

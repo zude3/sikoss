@@ -137,7 +137,9 @@ WHERE n.module='reviews' AND o.status='failed'
 
 ### 7. Uji pesan langsung dari Firebase Console (opsional)
 
-Untuk memeriksa koneksi FCM, buka halaman **Messaging**, buat pesan notifikasi, lalu gunakan **Send test message** dengan `registration_id` perangkat demo dari tabel `fcm_devices`. Dalam **Custom data**, isi `module=reviews` dan `bookingId=ID_BOOKING_DEMO`. Jika mengisi `notificationId`, nilainya harus menunjuk notifikasi ulasan milik akun demo dengan booking yang sama. Untuk pengujian pesan ini, minimalkan aplikasi sebelum mengirim; ketuk pesan untuk membuka form atau penjelasan kelayakan booking.
+Untuk memeriksa koneksi FCM, buka halaman **Messaging**, buat pesan notifikasi, lalu gunakan **Send test message** dengan `registration_id` perangkat demo dari tabel `fcm_devices`. Dalam **Custom data**, isi `module=reviews` dan `bookingId=ID_BOOKING_DEMO`. Jika mengisi `notificationId`, nilainya harus menunjuk notifikasi ulasan milik akun demo dengan booking yang sama. Ketuk pesan untuk membuka form atau penjelasan kelayakan booking. Saat aplikasi terbuka, notifikasi Android menyimpan payload booking sehingga pesan Console yang hanya mempunyai dua key tersebut juga dapat dibuka tanpa mencari ID tampilan notifikasi di database.
+
+Setelah memperbarui kode notifikasi Android, hentikan aplikasi lalu jalankan ulang `flutter run`; hot reload tidak memperbarui Kotlin. Hapus notifikasi lama dan kirim pesan baru agar notifikasi membawa payload yang baru. Pengujian harus memakai akun pemilik booking; booking yang sudah diulas atau belum selesai menampilkan penjelasan kelayakan.
 
 Pesan uji ini memeriksa jalur Firebase → HP → halaman ulasan. Pengujian langkah 6 memeriksa aturan otomatis dari data booking. Jadwal pengingat per booking tidak perlu dibuat di Firebase Console. Rujukan: [pengiriman dari Firebase Console](https://firebase.google.com/docs/cloud-messaging/send/firebase-console).
 

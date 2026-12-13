@@ -114,6 +114,11 @@ class FirebaseMessagingService {
 
   Future<void> _showForeground(RemoteMessage message) async {
     final target = PushTarget.fromData(message.data);
+    final review = ReviewPushTarget.fromData(message.data);
+    if (message.data['module'] == 'reviews' && review == null) {
+      _reportInvalidMessage(message);
+      return;
+    }
     final title = message.notification?.title;
     if (PushTarget.moduleFromData(message.data) == PushModule.catalog) {
       if (target == null) {
@@ -126,9 +131,7 @@ class FirebaseMessagingService {
       ));
       return;
     }
-    final notificationId = message.data['module'] == 'reviews'
-        ? ReviewPushTarget.fromData(message.data)?.notificationId
-        : target?.notificationId;
+    final notificationId = review?.notificationId ?? target?.notificationId;
     final body = message.notification?.body;
     if (notificationId == null && (title == null || body == null)) {
       _reportInvalidMessage(message);
@@ -142,6 +145,7 @@ class FirebaseMessagingService {
       displayId,
       title ?? 'Pembaruan SiKos',
       body ?? 'Ada pembaruan pada akun Anda.',
+      data: review != null ? message.data : null,
     );
   }
 

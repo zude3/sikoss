@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../data/models/review_push_target.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../data/repositories/billing_repository.dart';
 import '../../../data/repositories/booking_repository.dart';
@@ -83,6 +84,19 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
   void openReviews() => push(
     ReviewHomePage(catalog: catalog, bookings: bookings, reviews: reviews),
   );
+  void openReviewReminder(int bookingId) {
+    Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ReviewReminderPage(
+          repository: reviews,
+          bookings: bookings,
+          bookingId: bookingId,
+        ),
+      ),
+    );
+  }
+
   void openAlert(RecordData entry) {
     final id = entry.number('entity_id');
     switch (entry.text('module')) {
@@ -108,21 +122,45 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
           ),
         );
       case 'reviews':
-        Navigator.push<bool>(
-          context,
-          MaterialPageRoute(
-            builder: (_) => ReviewReminderPage(
-              repository: reviews,
-              bookings: bookings,
-              bookingId: id,
-            ),
-          ),
-        );
+        openReviewReminder(id);
+    }
+  }
+
+  Future<void> openDeviceReview(Map<String, dynamic> data) async {
+    final target = ReviewPushTarget.fromData(data);
+    if (target == null) {
+      throw const FormatException('Tujuan pengingat ulasan tidak valid.');
+    }
+    final userId = widget.auth.user?.id;
+    var bookingId = target.bookingId;
+    if (target.notificationId case final notificationId?) {
+      final entry = await inbox.repository.get(notificationId);
+      final storedId = entry.number('entity_id');
+      if (entry.text('module') != 'reviews' ||
+          storedId < 1 ||
+          (bookingId != null && bookingId != storedId)) {
+        throw const FormatException('Booking pada pengingat tidak cocok.');
+      }
+      bookingId = storedId;
+    }
+    if (!mounted || widget.auth.user?.id != userId) return;
+    if (bookingId == null) {
+      throw const FormatException('Booking pada pengingat tidak tersedia.');
+    }
+    openReviewReminder(bookingId);
+    if (target.notificationId case final notificationId?) {
+      await inbox.read(notificationId);
     }
   }
 
   Future<void> openDeviceAlert() async {
     try {
+      final data = await device.takeNotificationData();
+      if (!mounted) return;
+      if (data != null) {
+        await openDeviceReview(data);
+        return;
+      }
       final id = await device.takeNotification();
       if (!mounted || id == null) return;
       final entry = await inbox.repository.get(id);

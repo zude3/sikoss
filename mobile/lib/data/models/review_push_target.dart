@@ -6,12 +6,19 @@ class ReviewPushTarget {
 
   static ReviewPushTarget? fromData(Map<String, dynamic> data) {
     if (data['module'] != 'reviews') return null;
-    final notificationId = _id(data['notificationId']);
-    final bookingId = _id(data['bookingId']);
-    if (data.containsKey('notificationId') && notificationId == null) {
+    final notificationId = _idFromAliases(data, const [
+      'notificationId',
+      'notification_id',
+    ]);
+    final bookingId = _idFromAliases(data, const ['bookingId', 'booking_id']);
+    if (notificationId == null &&
+        data.keys.any(
+          (key) => key == 'notificationId' || key == 'notification_id',
+        )) {
       return null;
     }
-    if (data.containsKey('bookingId') && bookingId == null) {
+    if (bookingId == null &&
+        data.keys.any((key) => key == 'bookingId' || key == 'booking_id')) {
       return null;
     }
     if (notificationId == null && bookingId == null) {
@@ -21,6 +28,20 @@ class ReviewPushTarget {
       notificationId: notificationId,
       bookingId: bookingId,
     );
+  }
+
+  static int? _idFromAliases(Map<String, dynamic> data, List<String> aliases) {
+    int? result;
+    var found = false;
+    for (final alias in aliases) {
+      if (!data.containsKey(alias)) continue;
+      found = true;
+      final id = _id(data[alias]);
+      if (id == null) return null;
+      if (result != null && result != id) return null;
+      result = id;
+    }
+    return found ? result : null;
   }
 
   static int? _id(Object? value) {

@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:firebase_messaging_platform_interface/firebase_messaging_platform_interface.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -14,6 +16,32 @@ import 'package:sikos/main.dart';
 import 'package:sikos/ui/reviews/widgets/review_pages.dart';
 
 class TestSettings extends Fake implements NotificationSettings {}
+
+class TestMessagingClient extends Fake implements FirebaseMessaging {
+  @override
+  Future<NotificationSettings> requestPermission({
+    bool alert = true,
+    bool announcement = false,
+    bool badge = true,
+    bool carPlay = false,
+    bool criticalAlert = false,
+    bool provisional = false,
+    bool sound = true,
+    bool providesAppNotificationSettings = false,
+  }) async => TestSettings();
+
+  @override
+  Future<String?> getToken({
+    String? vapidKey,
+    String? serviceWorkerScriptPath,
+  }) async => null;
+  @override
+  Stream<String> get onTokenRefresh => const Stream.empty();
+  @override
+  Stream<String> get onUnregistered => const Stream.empty();
+  @override
+  Future<RemoteMessage?> getInitialMessage() async => null;
+}
 
 // Exercise application routing without contacting Firebase or a device plugin.
 class TestReviewPush extends Fake implements FirebaseMessagingService {
@@ -133,7 +161,7 @@ Future<void> signIn(WidgetTester tester) async {
 Future<void> runAppTest(
   WidgetTester tester,
   ReminderApi api,
-  TestReviewPush push,
+  FirebaseMessagingService push,
   Future<void> Function() body,
 ) async {
   await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -150,6 +178,170 @@ Future<void> runAppTest(
 
 void main() {
   setUpAll(() => initializeDateFormatting('id_ID'));
+
+  const deviceChannel = MethodChannel('id.sikos.sikos/device');
+
+  for (final withInboxId in [false, true]) {
+    testWidgets(
+      'a foreground Firebase review keeps its booking through an Android tap (inbox: $withInboxId)',
+      (tester) async {
+        final api = ReminderApi();
+        final push = FirebaseMessagingService(messaging: TestMessagingClient());
+        final messenger = tester.binding.defaultBinaryMessenger;
+        Map<dynamic, dynamic>? displayed;
+        String? pending;
+        var legacyReads = 0;
+        messenger.setMockMethodCallHandler(deviceChannel, (call) async {
+          switch (call.method) {
+            case 'notification':
+              displayed = call.arguments as Map<dynamic, dynamic>;
+            case 'takeNotificationData':
+              final result = pending;
+              pending = null;
+              return result;
+            case 'takeNotification':
+              legacyReads++;
+          }
+          return null;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(deviceChannel, null),
+        );
+        await runAppTest(tester, api, push, () async {
+          await signIn(tester);
+          FirebaseMessagingPlatform.onMessage.add(
+            RemoteMessage(
+              messageId: 'review-foreground-$withInboxId',
+              data: {
+                'module': 'reviews',
+                'bookingId': '42',
+                if (withInboxId) 'notificationId': '50',
+              },
+              notification: const RemoteNotification(
+                title: 'Ceritakan pengalamanmu',
+                body: 'Masa sewa berakhir. Bagikan ulasanmu.',
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(displayed, isNotNull);
+          pending = displayed!['data'] as String;
+          expect(jsonDecode(pending!), containsPair('bookingId', '42'));
+          final legacyBeforeTap = legacyReads;
+          tester.binding.channelBuffers.push(
+            deviceChannel.name,
+            const StandardMethodCodec().encodeMethodCall(
+              const MethodCall('notificationOpened'),
+            ),
+            (_) {},
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(ReviewFormPage), findsOneWidget);
+          expect(find.text('Kos Dahlia'), findsOneWidget);
+          expect(find.text('Notifikasi ini tidak dapat dibuka.'), findsNothing);
+          expect(legacyReads, legacyBeforeTap);
+          expect(api.read, withInboxId);
+          expect(
+            api.requests.where(
+              (path) => path.startsWith('/api/notifications/'),
+            ),
+            withInboxId
+                ? ['/api/notifications/50', '/api/notifications/50/read']
+                : isEmpty,
+          );
+        });
+      },
+    );
+  }
+
+  testWidgets('an Android review tap survives restarting before login', (
+    tester,
+  ) async {
+    final api = ReminderApi();
+    String? pending = jsonEncode({'module': 'reviews', 'bookingId': '42'});
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(deviceChannel, (call) async {
+      if (call.method == 'takeNotificationData') {
+        final result = pending;
+        pending = null;
+        return result;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(deviceChannel, null));
+    await runAppTest(tester, api, TestReviewPush(), () async {
+      expect(find.text('Masuk Sekarang'), findsOneWidget);
+      expect(pending, isNotNull);
+      await signIn(tester);
+      expect(find.byType(ReviewFormPage), findsOneWidget);
+      expect(find.text('Kos Dahlia'), findsOneWidget);
+      expect(pending, isNull);
+    });
+  });
+
+  for (final unavailable in [false, true]) {
+    testWidgets(
+      'an Android tap rejects a mismatched or unavailable booking ($unavailable)',
+      (tester) async {
+        final api = ReminderApi()
+          ..available = !unavailable
+          ..notificationBooking = 99;
+        String? pending = jsonEncode({
+          'module': 'reviews',
+          'bookingId': '42',
+          if (!unavailable) 'notificationId': '50',
+        });
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(deviceChannel, (call) async {
+          if (call.method == 'takeNotificationData') {
+            final result = pending;
+            pending = null;
+            return result;
+          }
+          return null;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(deviceChannel, null),
+        );
+        await runAppTest(tester, api, TestReviewPush(), () async {
+          await signIn(tester);
+          expect(find.byType(ReviewFormPage), findsNothing);
+          expect(
+            find.text(
+              unavailable
+                  ? 'Sewa belum bisa diulas'
+                  : 'Notifikasi ini tidak dapat dibuka.',
+            ),
+            findsOneWidget,
+          );
+          expect(api.read, isFalse);
+        });
+      },
+    );
+  }
+
+  testWidgets('Android notifications with only an inbox ID remain supported', (
+    tester,
+  ) async {
+    final api = ReminderApi();
+    int? pending = 50;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(deviceChannel, (call) async {
+      if (call.method == 'takeNotification') {
+        final result = pending;
+        pending = null;
+        return result;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(deviceChannel, null));
+    await runAppTest(tester, api, TestReviewPush(), () async {
+      await signIn(tester);
+      expect(find.byType(ReviewFormPage), findsOneWidget);
+      expect(find.text('Kos Dahlia'), findsOneWidget);
+      expect(api.read, isTrue);
+    });
+  });
 
   testWidgets(
     'a cold-start reminder waits for login and submits a review for its booking',
