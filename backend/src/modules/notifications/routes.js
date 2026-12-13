@@ -5,6 +5,18 @@ import { one, sql } from '../../db/index.js';
 export async function notify(db, userId, module, entityId, title, message, key = null) {
   await sql(db, 'INSERT INTO notifications (user_id,module,entity_id,title,message,event_key,created_at) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE id=id',
     [userId, module, entityId, title, message, key]);
+  if (module !== 'complaints') return;
+  const notification = await one(db, `SELECT id FROM notifications
+    WHERE user_id=? AND module=? AND entity_id=? AND
+      ((? IS NULL AND event_key IS NULL) OR event_key=?)
+    ORDER BY id DESC LIMIT 1`,
+    [userId, module, entityId, key, key]);
+  if (!notification) return;
+  await sql(db, `INSERT INTO fcm_outbox
+    (notification_id,status,attempts,next_attempt_at,created_at)
+    VALUES (?, 'pending', 0, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
+    ON DUPLICATE KEY UPDATE notification_id=notification_id`,
+    [notification.id]);
 }
 
 export function notificationRoutes(db) {

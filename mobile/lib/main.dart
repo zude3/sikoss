@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('id_ID');
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   runApp(SiKosApp(push: FirebaseMessagingService()));
 }
 
@@ -50,26 +52,101 @@ class _SiKosAppState extends State<SiKosApp> {
   ComplaintPushTarget? _pendingComplaintPush;
   bool _openingComplaintPush = false;
   StreamSubscription<ComplaintPushTarget>? _pushOpenedSubscription;
+  StreamSubscription<String>? _fcmRegisteredSubscription;
+  StreamSubscription<String>? _fcmUnregisteredSubscription;
 
   @override
   void initState() {
     super.initState();
     auth.addListener(_scheduleProperty);
     auth.addListener(_schedulePendingComplaintPush);
+    auth.addListener(_syncFcmRegistration);
     if (widget.push case final push?) {
       _pushOpenedSubscription = push.openedMessages.listen(
         _queueComplaintPush,
         onError: _reportPushError,
       );
+      _fcmRegisteredSubscription = push.registrations.listen(
+        _syncFcmRegistrationId,
+        onError: _reportPushError,
+      );
+      _fcmUnregisteredSubscription = push.unregistrations.listen(
+        _syncFcmUnregistrationId,
+        onError: _reportPushError,
+      );
+      unawaited(_requestPushPermission(push));
       unawaited(push.start().catchError(_reportPushError));
     }
     PropertyLinks.listen(_readPropertyLink);
     _readPropertyLink();
   }
 
+  Future<void> _requestPushPermission(
+    FirebaseMessagingService push,
+  ) async {
+    try {
+      await push.requestPermission();
+    } on Object catch (error, stackTrace) {
+      _reportPushError(error, stackTrace);
+    }
+  }
+
   void _queueComplaintPush(ComplaintPushTarget target) {
     _pendingComplaintPush = target;
     _schedulePendingComplaintPush();
+  }
+
+  void _syncFcmRegistration() {
+    final push = widget.push;
+    if (auth.user == null || push == null) return;
+    unawaited(_ensureFcmRegistration(push));
+  }
+
+  Future<void> _ensureFcmRegistration(
+    FirebaseMessagingService push,
+  ) async {
+    try {
+      final registrationId = await push.ensureRegistrationToken();
+      if (registrationId != null) {
+        await _registerFcmWithBackend(registrationId);
+      }
+    } on Object catch (error, stackTrace) {
+      _reportPushError(error, stackTrace);
+    }
+  }
+
+  void _syncFcmRegistrationId(String registrationId) {
+    if (auth.user == null) return;
+    unawaited(_registerFcmWithBackend(registrationId));
+  }
+
+  void _syncFcmUnregistrationId(String registrationId) {
+    if (auth.user == null) return;
+    unawaited(_unregisterFcmWithBackend(registrationId));
+  }
+
+  Future<void> _registerFcmWithBackend(String registrationId) async {
+    try {
+      await auth.service.request(
+        'PUT',
+        '/devices/fcm-token',
+        body: {'registrationId': registrationId},
+      );
+    } on Object catch (error, stackTrace) {
+      _reportPushError(error, stackTrace);
+    }
+  }
+
+  Future<void> _unregisterFcmWithBackend(String registrationId) async {
+    try {
+      await auth.service.request(
+        'DELETE',
+        '/devices/fcm-token',
+        body: {'registrationId': registrationId},
+      );
+    } on Object catch (error, stackTrace) {
+      _reportPushError(error, stackTrace);
+    }
   }
 
   void _schedulePendingComplaintPush() {
@@ -183,7 +260,10 @@ class _SiKosAppState extends State<SiKosApp> {
     PropertyLinks.listen(null);
     auth.removeListener(_scheduleProperty);
     auth.removeListener(_schedulePendingComplaintPush);
+    auth.removeListener(_syncFcmRegistration);
     unawaited(_pushOpenedSubscription?.cancel());
+    unawaited(_fcmRegisteredSubscription?.cancel());
+    unawaited(_fcmUnregisteredSubscription?.cancel());
     if (widget.push case final push?) unawaited(push.dispose());
     auth.dispose();
     super.dispose();

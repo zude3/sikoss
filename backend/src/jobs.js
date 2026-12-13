@@ -4,6 +4,7 @@ import { ensureBills, refreshBilling } from './modules/billing/routes.js';
 import { refreshFavorites } from './modules/catalog/routes.js';
 import { refreshComplaints } from './modules/complaints/routes.js';
 import { remindReviews } from './modules/reviews/routes.js';
+import { processFcmOutbox } from './modules/fcm/worker.js';
 
 async function runBookingJobs(db, cfg) {
   const current = today(cfg.timeZone);
@@ -17,6 +18,7 @@ async function runMaintenanceJobs(db, cfg) {
   await refreshComplaints(db, cfg);
   await refreshFavorites(db, current);
   await remindReviews(db, current);
+  await processFcmOutbox(db, cfg);
 }
 
 export async function runJobs(db, cfg) {

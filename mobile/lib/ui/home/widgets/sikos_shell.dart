@@ -189,7 +189,9 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
               'Kamu dapat masuk kembali dengan akun yang sama.',
               'Keluar',
             )) {
-              await widget.auth.signOut();
+              await widget.auth.signOut(
+                registrationId: widget.push?.currentRegistrationToken,
+              );
             }
           },
           itemBuilder: (_) => const [

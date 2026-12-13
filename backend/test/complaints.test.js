@@ -31,6 +31,11 @@ async function fixture(t) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, module TEXT, entity_id INTEGER,
       title TEXT, message TEXT, event_key TEXT UNIQUE, created_at TEXT
     );
+    CREATE TABLE fcm_outbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, notification_id INTEGER UNIQUE,
+      status TEXT, attempts INTEGER, next_attempt_at TEXT,
+      last_error_code TEXT, processing_started_at TEXT, created_at TEXT, sent_at TEXT
+    );
     INSERT INTO users VALUES (1,'Penyewa satu'),(2,'Penyewa dua');
     INSERT INTO kos VALUES (1,'Kos Dahlia');
     INSERT INTO kamar VALUES (1,1,'A-03');
@@ -49,6 +54,7 @@ async function fixture(t) {
         .replace(/\s+FOR UPDATE\b/g, '')
         .replaceAll(secondsFromNowSql, "datetime('now', '+' || CAST(? AS TEXT) || ' seconds')")
         .replaceAll('ON DUPLICATE KEY UPDATE id=id', 'ON CONFLICT DO NOTHING')
+        .replaceAll('ON DUPLICATE KEY UPDATE notification_id=notification_id', 'ON CONFLICT(notification_id) DO NOTHING')
         .replaceAll('UTC_TIMESTAMP(3)', 'CURRENT_TIMESTAMP'));
       if (/^\s*SELECT\b/i.test(statement)) return [query.all(...params)];
       const result = query.run(...params);

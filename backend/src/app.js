@@ -12,6 +12,7 @@ import { billingRoutes } from './modules/billing/routes.js';
 import { complaintRoutes } from './modules/complaints/routes.js';
 import { reviewRoutes } from './modules/reviews/routes.js';
 import { notificationRoutes } from './modules/notifications/routes.js';
+import { deviceRoutes } from './modules/devices/routes.js';
 
 export function createApp(db, cfg) {
   const app = express();
@@ -49,6 +50,7 @@ export function createApp(db, cfg) {
   app.use('/api/complaints', complaintRoutes(db, cfg, currentDate));
   app.use('/api/reviews', reviewRoutes(db, currentDate));
   app.use('/api/notifications', notificationRoutes(db));
+  app.use('/api/devices', deviceRoutes(db));
   app.use((_req, _res, next) => next(missing('Endpoint tidak ditemukan.')));
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);

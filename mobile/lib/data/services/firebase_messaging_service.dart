@@ -8,6 +8,11 @@ import 'package:flutter/services.dart';
 import '../models/complaint_push_target.dart';
 import 'device_service.dart';
 
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+}
+
 class FirebaseMessagingService {
   FirebaseMessagingService({
     FirebaseMessaging? messaging,
@@ -18,20 +23,39 @@ class FirebaseMessagingService {
   final FirebaseMessaging _messaging;
   final DeviceService _device;
   final _openedMessages = StreamController<ComplaintPushTarget>.broadcast();
+  final _registrationMessages = StreamController<String>.broadcast();
+  final _unregistrationMessages = StreamController<String>.broadcast();
   StreamSubscription<RemoteMessage>? _foregroundSubscription;
   StreamSubscription<RemoteMessage>? _openedSubscription;
-  StreamSubscription<String>? _registeredSubscription;
+  StreamSubscription<String>? _tokenRefreshSubscription;
   StreamSubscription<String>? _unregisteredSubscription;
-  String? _currentInstallationId;
+  String? _currentRegistrationToken;
   bool _started = false;
 
   Stream<ComplaintPushTarget> get openedMessages => _openedMessages.stream;
-  Stream<String> get registrations => _messaging.onRegistered;
-  Stream<String> get unregistrations => _messaging.onUnregistered;
-  String? get currentInstallationId => _currentInstallationId;
+  Stream<String> get registrations => _registrationMessages.stream;
+  Stream<String> get unregistrations => _unregistrationMessages.stream;
+  String? get currentRegistrationToken => _currentRegistrationToken;
 
   Future<NotificationSettings> requestPermission() =>
       _messaging.requestPermission(alert: true, badge: true, sound: true);
+
+  Future<String?> ensureRegistrationToken() async {
+    try {
+      // ignore: deprecated_member_use
+      final token = await _messaging.getToken();
+      if (token == null) return null;
+      _currentRegistrationToken = token;
+      _registrationMessages.add(token);
+      return token;
+    } on FirebaseException catch (error, stackTrace) {
+      _reportStreamError(error, stackTrace);
+      rethrow;
+    } on PlatformException catch (error, stackTrace) {
+      _reportStreamError(error, stackTrace);
+      rethrow;
+    }
+  }
 
   Future<void> start() async {
     if (_started) return;
@@ -44,23 +68,29 @@ class FirebaseMessagingService {
       _emitOpenedMessage,
       onError: _reportStreamError,
     );
-    _registeredSubscription = _messaging.onRegistered.listen(
-      (installationId) => _currentInstallationId = installationId,
+    // Compatibility: Firebase Messaging 17 exposes the FCM registration
+    // token through getToken/onTokenRefresh for Firebase Admin targeting.
+    // ignore: deprecated_member_use
+    _tokenRefreshSubscription = _messaging.onTokenRefresh.listen(
+      (token) {
+        _currentRegistrationToken = token;
+        _registrationMessages.add(token);
+      },
       onError: _reportStreamError,
     );
     _unregisteredSubscription = _messaging.onUnregistered.listen((
       installationId,
     ) {
-      if (_currentInstallationId == installationId) {
-        _currentInstallationId = null;
-      }
+      final token = _currentRegistrationToken;
+      if (token != null) _unregistrationMessages.add(token);
+      _currentRegistrationToken = null;
     }, onError: _reportStreamError);
     try {
-      await _messaging.register();
-    } on FirebaseException catch (error, stackTrace) {
-      _reportStreamError(error, stackTrace);
-    } on PlatformException catch (error, stackTrace) {
-      _reportStreamError(error, stackTrace);
+      await ensureRegistrationToken();
+    } on FirebaseException {
+      // Reported by ensureRegistrationToken.
+    } on PlatformException {
+      // Reported by ensureRegistrationToken.
     }
     final initialMessage = await _messaging.getInitialMessage();
     if (initialMessage != null) _emitOpenedMessage(initialMessage);
@@ -69,23 +99,28 @@ class FirebaseMessagingService {
   Future<void> dispose() async {
     await _foregroundSubscription?.cancel();
     await _openedSubscription?.cancel();
-    await _registeredSubscription?.cancel();
+    await _tokenRefreshSubscription?.cancel();
     await _unregisteredSubscription?.cancel();
     await _openedMessages.close();
+    await _registrationMessages.close();
+    await _unregistrationMessages.close();
   }
 
   Future<void> _showForeground(RemoteMessage message) async {
-    if (message.data['module'] != 'complaints') return;
     final target = ComplaintPushTarget.fromData(message.data);
     final notificationId = target?.notificationId;
-    if (notificationId == null) {
+    final title = message.notification?.title;
+    final body = message.notification?.body;
+    if (notificationId == null && (title == null || body == null)) {
       _reportInvalidMessage(message);
       return;
     }
+    final displayId = notificationId ??
+        (message.messageId?.hashCode.abs() ?? DateTime.now().millisecondsSinceEpoch & 0x7fffffff);
     await _device.showNotification(
-      notificationId,
-      message.notification?.title ?? 'Pembaruan komplain',
-      message.notification?.body ?? 'Ada pembaruan pada komplain Anda.',
+      displayId,
+      title ?? 'Pembaruan SiKos',
+      body ?? 'Ada pembaruan pada akun Anda.',
     );
   }
 
