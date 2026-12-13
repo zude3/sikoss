@@ -14,6 +14,14 @@ function isInvalidTokenError(code) {
   ].includes(code);
 }
 
+function errorCode(error) {
+  const code = String(error?.code ?? error?.name ?? 'messaging/send-failed');
+  const message = typeof error?.message === 'string'
+    ? `:${error.message}`
+    : '';
+  return (code + message).slice(0, 80);
+}
+
 export async function processFcmOutbox(db, cfg, sender = null) {
   if (!cfg.fcmEnabled) return 0;
 
@@ -66,7 +74,10 @@ export async function processFcmOutbox(db, cfg, sender = null) {
           notificationId: String(job.notification_id),
           eventKey: job.event_key ?? '',
         },
-        android: { priority: 'high' },
+        android: {
+          priority: 'high',
+          notification: { channelId: 'sikos_updates' },
+        },
       });
 
       for (let index = 0; index < response.responses.length; index++) {
@@ -101,8 +112,7 @@ export async function processFcmOutbox(db, cfg, sender = null) {
           retryable ? 'messaging/send-failed' : 'messaging/invalid-token');
       }
     } catch (error) {
-      await retryOutboxJob(db, job.id, job.attempts + 1,
-        String(error?.code ?? error?.name ?? 'messaging/send-failed').slice(0, 80));
+      await retryOutboxJob(db, job.id, job.attempts + 1, errorCode(error));
     }
   }
 
