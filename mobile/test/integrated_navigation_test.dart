@@ -216,10 +216,23 @@ void main() {
       tester,
     ) async {
       final push = _TestPushService();
-      final catalog = module == PushModule.catalog;
-      final detailPath = catalog
-          ? '/api/catalog/properties/9'
-          : '/api/complaints/9';
+      final (idKey, detailPath, detailPage) = switch (module) {
+        PushModule.catalog => (
+          'propertyId',
+          '/api/catalog/properties/9',
+          PropertyPage,
+        ),
+        PushModule.complaints => (
+          'complaintId',
+          '/api/complaints/9',
+          ComplaintDetailPage,
+        ),
+        PushModule.booking => (
+          'bookingId',
+          '/api/bookings/9',
+          BookingDetailPage,
+        ),
+      };
       final requests = <String>[];
       final property = {
         'id': 9,
@@ -235,7 +248,7 @@ void main() {
           push.opened.add(
             PushTarget.fromData({
               'module': module.name,
-              if (catalog) 'propertyId': '9' else 'complaintId': '9',
+              idKey: '9',
               'notificationId': '42',
             })!,
           );
@@ -248,18 +261,22 @@ void main() {
           await tester.tap(find.text('Masuk Sekarang'));
           await tester.pumpAndSettle();
 
-          expect(
-            find.byType(catalog ? PropertyPage : ComplaintDetailPage),
-            findsOneWidget,
-          );
-          expect(
-            find.byType(catalog ? ComplaintDetailPage : PropertyPage),
-            findsNothing,
-          );
+          expect(find.byType(detailPage), findsOneWidget);
+          for (final otherPage in [
+            PropertyPage,
+            ComplaintDetailPage,
+            BookingDetailPage,
+          ]) {
+            if (otherPage != detailPage) {
+              expect(find.byType(otherPage), findsNothing);
+            }
+          }
           expect(requests, contains('GET $detailPath'));
           expect(requests, contains('PATCH /api/notifications/42/read'));
-          if (catalog) {
+          if (module == PushModule.catalog) {
             expect(find.byTooltip('Bagikan info kos'), findsOneWidget);
+          } else if (module == PushModule.booking) {
+            expect(find.text('BK-0009'), findsOneWidget);
           }
 
           await tester.pumpWidget(const SizedBox.shrink());
@@ -278,6 +295,16 @@ void main() {
             '/api/catalog/properties' => [property],
             '/api/catalog/properties/9' => property,
             '/api/complaints/9' => {'id': 9, 'status': 'done'},
+            '/api/bookings/9' => {
+              'id': 9,
+              'status': 'approved',
+              'property_name': 'Kos Dahlia',
+              'room_type': 'A-03',
+              'starts_on': '2026-12-12',
+              'ends_on': '2027-01-12',
+              'months': 1,
+              'timeline': [],
+            },
             '/api/notifications/42' => {
               'id': 42,
               'module': module.name,

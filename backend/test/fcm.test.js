@@ -70,6 +70,38 @@ test('FCM outbox sends one privacy-safe complaint push and marks it sent', async
   assert.equal(database.prepare(`SELECT last_seen_at FROM fcm_devices WHERE id=1`).get().last_seen_at === null, false);
 });
 
+test('booking decisions send the booking ID only to the tenant’s Android devices', async () => {
+  const { database, pool } = fixture();
+  database.prepare(`UPDATE notifications SET module='booking', entity_id=42,
+    title='Perpanjangan sewa disetujui', event_key='booking:42:approved' WHERE id=10`).run();
+  database.exec(`
+    INSERT INTO fcm_devices VALUES
+      (1,1,'tenant-android','android',NULL),
+      (2,2,'other-tenant','android',NULL),
+      (3,1,'tenant-ios','ios',NULL);
+  `);
+  const sender = {
+    async sendEachForMulticast(message) {
+      assert.deepEqual(message.tokens, ['tenant-android']);
+      assert.deepEqual(message.data, {
+        module: 'booking',
+        bookingId: '42',
+        notificationId: '10',
+        eventKey: 'booking:42:approved',
+      });
+      assert.deepEqual(message.notification, {
+        title: 'Perpanjangan sewa disetujui',
+        body: 'Lihat hasil pengajuan di SiKos.',
+      });
+      return { failureCount: 0, responses: [{ success: true }] };
+    },
+  };
+
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.equal(database.prepare('SELECT status FROM fcm_outbox WHERE id=3').get().status, 'sent');
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 0);
+});
+
 test('invalid FCM registration tokens are removed and do not retry', async () => {
   const { database, pool } = fixture();
   database.prepare(`INSERT INTO fcm_devices VALUES (1,1,'invalid-fcm-token','android',NULL)`).run();

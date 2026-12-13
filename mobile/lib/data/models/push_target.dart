@@ -1,4 +1,4 @@
-enum PushModule { catalog, complaints }
+enum PushModule { catalog, complaints, booking }
 
 class PushTarget {
   const PushTarget._(this.module, this.notificationId, this.entityId);
@@ -11,6 +11,7 @@ class PushTarget {
       switch (data['module']) {
         'catalog' => PushModule.catalog,
         'complaints' => PushModule.complaints,
+        'booking' => PushModule.booking,
         _ => null,
       };
 
@@ -21,6 +22,7 @@ class PushTarget {
     final entityId = _positiveId(switch (module) {
       PushModule.catalog => data['propertyId'],
       PushModule.complaints => data['complaintId'],
+      PushModule.booking => data['bookingId'],
     });
     if (notificationId == null && entityId == null) return null;
     return PushTarget._(module, notificationId, entityId);
