@@ -131,8 +131,8 @@ export function catalogRoutes(db, cfg) {
     if (typeof alerts !== 'boolean') throw invalid('Pengaturan pengingat tidak valid.');
     const property = await findProperty(db, today(cfg.timeZone), propertyId, req.user.id);
     if (!property) throw missing('Kos tidak ditemukan.');
-    await sql(db, 'INSERT INTO favorit (user_id,kos_id,alerts,was_available) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE alerts=?,was_available=COALESCE(was_available,VALUES(was_available))',
-      [req.user.id, propertyId, alerts, property.available > 0, alerts]);
+    await sql(db, 'INSERT INTO favorit (user_id,kos_id,alerts,was_available,checkout_was_available) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE alerts=?',
+      [req.user.id, propertyId, alerts, property.available > 0, property.available > 0, alerts]);
     res.sendStatus(204);
   });
   router.delete('/favorites/:id', async (req, res) => {
@@ -188,19 +188,20 @@ export function legacyKosRoutes(db, cfg) {
 }
 
 export async function refreshFavorites(db, current) {
+  // Older workers can still update was_available using the original lease end.
   const stock = '(SELECT 1 FROM kamar r WHERE r.kos_id=p.id AND ' + available + ')';
   const rows = await sql(db, 'SELECT f.id,f.user_id,f.kos_id FROM favorit f JOIN kos p ON p.id=f.kos_id ' +
-    'WHERE p.aktif=1 AND (f.was_available IS NULL OR f.was_available<>EXISTS ' + stock + ')', dates(current));
+    'WHERE p.aktif=1 AND (f.checkout_was_available IS NULL OR f.checkout_was_available<>EXISTS ' + stock + ')', dates(current));
   for (const candidate of rows) {
     await transaction(db, async conn => {
-      const favorite = await one(conn, 'SELECT alerts,was_available FROM favorit WHERE id=? FOR UPDATE', [candidate.id]);
+      const favorite = await one(conn, 'SELECT alerts,checkout_was_available FROM favorit WHERE id=? FOR UPDATE', [candidate.id]);
       if (!favorite) return;
       const property = await one(conn, 'SELECT p.nama AS name,EXISTS ' + stock + ' AS is_available FROM kos p WHERE p.id=?', [...dates(current), candidate.kos_id]);
-      if (!property || property.is_available === favorite.was_available) return;
-      await sql(conn, 'UPDATE favorit SET was_available=? WHERE id=?', [property.is_available, candidate.id]);
-      if (favorite.was_available === 0 && property.is_available && favorite.alerts) {
+      if (!property || property.is_available === favorite.checkout_was_available) return;
+      await sql(conn, 'UPDATE favorit SET checkout_was_available=? WHERE id=?', [property.is_available, candidate.id]);
+      if (favorite.checkout_was_available === 0 && property.is_available && favorite.alerts) {
         await notify(conn, candidate.user_id, 'catalog', candidate.kos_id, 'Kamar favorit tersedia',
-          property.name + ' kembali memiliki kamar tersedia.', 'favorite-available:' + candidate.kos_id + ':' + current);
+          property.name + ' kembali memiliki kamar tersedia.');
       }
     });
   }
