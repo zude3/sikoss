@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { processFcmOutbox } from '../src/modules/fcm/worker.js';
+import { FCM_MAX_ATTEMPTS, processFcmOutbox } from '../src/modules/fcm/worker.js';
 
 function fixture() {
   const database = new DatabaseSync(':memory:');
@@ -142,6 +142,54 @@ test('temporary FCM failures are retried with an increasing attempt count', asyn
   assert.equal(job.status, 'pending');
   assert.equal(job.attempts, 1);
   assert.equal(job.last_error_code, 'messaging/send-failed');
+});
+
+test('a booking push stops retrying after the final attempt without deleting the device', async t => {
+  const { database, pool } = fixture();
+  t.after(() => database.close());
+  database.prepare("UPDATE notifications SET module='booking' WHERE id=10").run();
+  database.prepare('UPDATE fcm_outbox SET attempts=? WHERE id=3').run(FCM_MAX_ATTEMPTS - 1);
+  database.prepare("INSERT INTO fcm_devices VALUES (1,1,'tenant-android','android',NULL)").run();
+  let deliveries = 0;
+  const sender = {
+    async sendEachForMulticast() {
+      deliveries++;
+      throw Object.assign(new Error('FCM service unavailable'), {
+        code: 'messaging/server-unavailable',
+      });
+    },
+  };
+
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  const job = database.prepare(`SELECT status,attempts,last_error_code,processing_started_at
+    FROM fcm_outbox WHERE id=3`).get();
+  assert.equal(job.status, 'failed');
+  assert.equal(job.attempts, FCM_MAX_ATTEMPTS);
+  assert.match(job.last_error_code, /^messaging\/server-unavailable/);
+  assert.equal(job.processing_started_at, null);
+  assert.equal(database.prepare('SELECT COUNT(*) AS total FROM fcm_devices').get().total, 1);
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 0);
+  assert.equal(deliveries, 1);
+});
+
+test('a booking push with no matching Android registration never targets another tenant', async t => {
+  const { database, pool } = fixture();
+  t.after(() => database.close());
+  database.prepare("UPDATE notifications SET module='booking' WHERE id=10").run();
+  database.exec(`
+    INSERT INTO fcm_devices VALUES
+      (1,2,'other-tenant-android','android',NULL),
+      (2,1,'tenant-ios','ios',NULL);
+  `);
+  let deliveries = 0;
+  const sender = { async sendEachForMulticast() { deliveries++; } };
+
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.equal(deliveries, 0);
+  const job = database.prepare('SELECT status,last_error_code FROM fcm_outbox WHERE id=3').get();
+  assert.equal(job.status, 'sent');
+  assert.equal(job.last_error_code, null);
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 0);
 });
 
 test('FCM worker is disabled without Firebase sending', async () => {
