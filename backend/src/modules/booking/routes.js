@@ -8,6 +8,7 @@ import { notify } from '../notifications/routes.js';
 const databaseStatus = { pending: 'menunggu', approved: 'disetujui', rejected: 'ditolak', cancelled: 'dibatalkan' };
 const labels = { pending: 'Menunggu', approved: 'Disetujui', rejected: 'Ditolak', cancelled: 'Dibatalkan' };
 const extensionParent = "JSON_UNQUOTE(JSON_EXTRACT(m.history,'$[0].extension_of'))";
+const decisionDeadline = 'COALESCE(m.decision_due_at_v2,m.decision_due_at)';
 const fields = `SELECT b.id,b.user_id,b.kamar_id AS type_id,b.tgl_mulai AS starts_on,
   COALESCE(b.checkout_on,b.tgl_selesai) AS ends_on,b.checkout_on,
   b.durasi_bulan AS months,COALESCE(m.monthly_price,r.harga) AS monthly_price,b.created_at,b.alasan_penolakan,
@@ -105,7 +106,8 @@ async function previousBooking(conn, userId, { key, hash }) {
 async function createPendingBooking(conn, cfg, userId, roomId, dates, price, request, extensionOf = null) {
   const inserted = await sql(conn, `INSERT INTO booking (user_id,kamar_id,tgl_mulai,tgl_selesai,durasi_bulan,status)
     VALUES (?,?,?,?,?,'menunggu')`, [userId, roomId, dates.startsOn, dates.endsOn, dates.months]);
-  await sql(conn, `INSERT INTO booking_modul2 (booking_id,user_id,monthly_price,decision_due_at,history,request_key,request_hash)
+  // Older workers read only decision_due_at, which stays NULL for new requests.
+  await sql(conn, `INSERT INTO booking_modul2 (booking_id,user_id,monthly_price,decision_due_at_v2,history,request_key,request_hash)
     VALUES (?,?,?,${secondsFromNowSql},JSON_ARRAY(),?,?)`,
     [inserted.insertId, userId, price, cfg.bookingDelay, request.key, request.hash]);
   const note = extensionOf === null
@@ -217,7 +219,7 @@ export function bookingRoutes(db, cfg) {
         throw conflict('Hanya masa sewa aktif yang bisa diselesaikan.');
       }
       await sql(conn, "UPDATE booking SET status='selesai',checkout_on=? WHERE id=?", [current, bookingId]);
-      await sql(conn, 'INSERT INTO booking_modul2 (booking_id,user_id,monthly_price,history) VALUES (?,?,?,JSON_ARRAY()) ON DUPLICATE KEY UPDATE decision_due_at=NULL',
+      await sql(conn, 'INSERT INTO booking_modul2 (booking_id,user_id,monthly_price,history) VALUES (?,?,?,JSON_ARRAY()) ON DUPLICATE KEY UPDATE decision_due_at=NULL,decision_due_at_v2=NULL',
         [bookingId, req.user.id, booking.monthly_price]);
       await event(conn, booking, 'selesai', 'Penyewa menyelesaikan masa sewa lebih awal.', false);
     });
@@ -256,7 +258,7 @@ export function bookingRoutes(db, cfg) {
       if (booking.extension_of != null) throw conflict('Tanggal perpanjangan mengikuti akhir masa sewa sebelumnya.');
       const dates = leaseDates(req.body?.starts_on, booking.durasi_bulan, today(cfg.timeZone));
       await sql(conn, 'UPDATE booking SET tgl_mulai=?,tgl_selesai=? WHERE id=?', [dates.startsOn, dates.endsOn, bookingId]);
-      await sql(conn, `UPDATE booking_modul2 SET decision_due_at=${secondsFromNowSql} WHERE booking_id=?`, [cfg.bookingDelay, bookingId]);
+      await sql(conn, `UPDATE booking_modul2 SET decision_due_at=NULL,decision_due_at_v2=${secondsFromNowSql} WHERE booking_id=?`, [cfg.bookingDelay, bookingId]);
       await event(conn, booking, 'pending', 'Tanggal masuk diperbarui.', false);
     });
     res.json(response(await owned(db, bookingId, req.user.id)));
@@ -271,7 +273,7 @@ export function bookingRoutes(db, cfg) {
         throw conflict('Booking menunggu atau disetujui hanya bisa dibatalkan sebelum tanggal mulai.');
       }
       await sql(conn, "UPDATE booking SET status='dibatalkan' WHERE id=?", [bookingId]);
-      await sql(conn, 'INSERT INTO booking_modul2 (booking_id,user_id,monthly_price,history) VALUES (?,?,?,JSON_ARRAY()) ON DUPLICATE KEY UPDATE decision_due_at=NULL',
+      await sql(conn, 'INSERT INTO booking_modul2 (booking_id,user_id,monthly_price,history) VALUES (?,?,?,JSON_ARRAY()) ON DUPLICATE KEY UPDATE decision_due_at=NULL,decision_due_at_v2=NULL',
         [bookingId, req.user.id, booking.monthly_price]);
       await event(conn, booking, 'cancelled', 'Booking dibatalkan oleh penyewa.');
     });
@@ -282,7 +284,7 @@ export function bookingRoutes(db, cfg) {
 
 export function dueBookings(db) {
   return sql(db, `SELECT b.id,b.kamar_id AS type_id FROM booking_modul2 m JOIN booking b ON b.id=m.booking_id
-    WHERE b.status='menunggu' AND m.decision_due_at<=UTC_TIMESTAMP(3) ORDER BY m.decision_due_at,b.id LIMIT 50`);
+    WHERE b.status='menunggu' AND ${decisionDeadline}<=UTC_TIMESTAMP(3) ORDER BY ${decisionDeadline},b.id LIMIT 50`);
 }
 
 export async function decideBooking(db, candidate, currentDate, onApproval) {
@@ -291,14 +293,14 @@ export async function decideBooking(db, candidate, currentDate, onApproval) {
     const booking = await one(conn, `SELECT b.id,b.user_id,b.kamar_id,b.tgl_mulai AS starts_on,b.tgl_selesai AS ends_on,
       b.durasi_bulan AS months,m.monthly_price,${extensionParent} AS extension_of
       FROM booking b JOIN booking_modul2 m ON m.booking_id=b.id
-      WHERE b.id=? AND b.status='menunggu' AND m.decision_due_at<=UTC_TIMESTAMP(3) FOR UPDATE`, [candidate.id]);
+      WHERE b.id=? AND b.status='menunggu' AND ${decisionDeadline}<=UTC_TIMESTAMP(3) FOR UPDATE`, [candidate.id]);
     if (!booking || booking.kamar_id !== candidate.type_id) return;
     const overlapping = await occupiedRoomPeriods(conn, booking.kamar_id, booking.starts_on, booking.ends_on);
     const approved = Boolean(room?.tersedia && !overlapping.length && booking.starts_on >= currentDate);
     const status = approved ? 'approved' : 'rejected';
     const note = approved ? 'Kamar tersedia. Pengajuan Anda disetujui.' : 'Jadwal bentrok, kamar tidak tersedia, atau tanggal mulai telah lewat.';
     await sql(conn, 'UPDATE booking SET status=?,alasan_penolakan=? WHERE id=?', [databaseStatus[status], approved ? null : note, booking.id]);
-    await sql(conn, 'UPDATE booking_modul2 SET decision_due_at=NULL WHERE booking_id=?', [booking.id]);
+    await sql(conn, 'UPDATE booking_modul2 SET decision_due_at=NULL,decision_due_at_v2=NULL WHERE booking_id=?', [booking.id]);
     await event(conn, booking, status, note);
     if (approved) await onApproval(conn, booking, currentDate);
   });

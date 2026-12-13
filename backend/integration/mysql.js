@@ -76,7 +76,7 @@ test('five SiKos modules, ownership, and concurrent assignment on MySQL', async 
     const first = await call('/api/bookings', { ...settings, method: 'POST', body: input, status: 201 });
     const second = await call('/api/bookings', { ...other, method: 'POST', body: input, status: 201 });
     await call('/api/bookings/' + first.id, { ...other, status: 404 });
-    await sql(db, 'UPDATE booking_modul2 SET decision_due_at=UTC_TIMESTAMP(3) WHERE booking_id IN (?,?)', [first.id, second.id]);
+    await sql(db, 'UPDATE booking_modul2 SET decision_due_at_v2=UTC_TIMESTAMP(3) WHERE booking_id IN (?,?)', [first.id, second.id]);
     await Promise.all([first, second].map(row => decideBooking(db, row, current, ensureBills)));
     const a = await call('/api/bookings/' + first.id, settings);
     const b = await call('/api/bookings/' + second.id, other);

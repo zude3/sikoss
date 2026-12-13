@@ -131,7 +131,7 @@ try {
   assert.equal(rescheduled.version, 1);
   await call('/api/bookings/' + booking.id, { ...owner, method: 'PATCH', status: 409, body: { starts_on: startsOn, version: 0 } });
   const collision = await call('/api/bookings', { ...outsider, method: 'POST', status: 201, body: formBooking });
-  await sql(db, 'UPDATE booking_modul2 SET decision_due_at=UTC_TIMESTAMP(3) WHERE booking_id IN (?,?)', [booking.id, collision.id]);
+  await sql(db, 'UPDATE booking_modul2 SET decision_due_at_v2=UTC_TIMESTAMP(3) WHERE booking_id IN (?,?)', [booking.id, collision.id]);
   await decideBooking(db, booking, current, ensureBills);
   await decideBooking(db, collision, current, ensureBills);
   await decideBooking(db, booking, current, ensureBills);
@@ -282,7 +282,7 @@ try {
   await call('/api/bookings/' + extension.id, { ...owner, method: 'PATCH', body: { starts_on: addDays(extension.starts_on, 1) }, status: 409 });
   assert.equal((await call('/api/bookings/' + active, owner)).next_extension_id, extension.id);
   assert.equal((await call('/api/bills', owner)).some(row => row.booking_id === extension.id), false);
-  await sql(db, 'UPDATE booking_modul2 SET decision_due_at=UTC_TIMESTAMP(3) WHERE booking_id=?', [extension.id]);
+  await sql(db, 'UPDATE booking_modul2 SET decision_due_at_v2=UTC_TIMESTAMP(3) WHERE booking_id=?', [extension.id]);
   await decideBooking(db, extension, current, ensureBills);
   assert.equal((await call('/api/bookings/' + extension.id, owner)).status, 'approved');
   assert.deepEqual(await bookingPushes(extension.id), [
