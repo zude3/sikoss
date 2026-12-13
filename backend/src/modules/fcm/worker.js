@@ -1,5 +1,7 @@
 import { getFcmMessaging } from './firebase.js';
 import { one, sql, transaction } from '../../db/index.js';
+import { billingReminderFor } from '../billing/reminders.js';
+import { addDays, today } from '../booking/calendar.js';
 
 export const FCM_MAX_ATTEMPTS = 5;
 
@@ -61,17 +63,31 @@ export async function processFcmOutbox(db, cfg, sender = null) {
     }
 
     const tokens = devices.map(device => device.registration_id);
+    const billing = job.module === 'billing';
     const booking = job.module === 'booking';
     try {
+      const reminder = billing ? billingReminderFor(job.event_key, job.entity_id) : null;
+      if (billing) {
+        // Status atau jatuh tempo bisa berubah setelah pengingat masuk antrean.
+        const bill = reminder && await one(db, `SELECT i.id FROM tagihan i JOIN booking b ON b.id=i.booking_id
+          WHERE i.id=? AND b.user_id=? AND b.status<>'dibatalkan'
+          AND i.status IN ('belum_bayar','terlambat','ditolak') AND i.jatuh_tempo=?`,
+          [job.entity_id, job.user_id, addDays(today(cfg.timeZone), reminder.dueOffset)]);
+        if (!bill) {
+          await sql(db, `UPDATE fcm_outbox SET status='failed',last_error_code='billing/reminder-skipped',
+            processing_started_at=NULL WHERE id=?`, [job.id]);
+          continue;
+        }
+      }
       const response = await messaging.sendEachForMulticast({
         tokens,
         notification: {
-          title: job.title,
-          body: booking ? 'Lihat hasil pengajuan di SiKos.' : 'Ada pembaruan pada komplain Anda.',
+          title: reminder?.title ?? job.title,
+          body: reminder?.message ?? (booking ? 'Lihat hasil pengajuan di SiKos.' : 'Ada pembaruan pada komplain Anda.'),
         },
         data: {
           module: String(job.module),
-          [booking ? 'bookingId' : 'complaintId']: String(job.entity_id),
+          [billing ? 'billId' : booking ? 'bookingId' : 'complaintId']: String(job.entity_id),
           notificationId: String(job.notification_id),
           eventKey: job.event_key ?? '',
         },

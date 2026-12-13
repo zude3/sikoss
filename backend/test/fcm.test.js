@@ -2,13 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { FCM_MAX_ATTEMPTS, processFcmOutbox } from '../src/modules/fcm/worker.js';
+import { notify } from '../src/modules/notifications/routes.js';
+import { addDays, today } from '../src/modules/booking/calendar.js';
 
 function fixture() {
   const database = new DatabaseSync(':memory:');
   database.exec(`
     CREATE TABLE notifications (
       id INTEGER PRIMARY KEY, user_id INTEGER, module TEXT, entity_id INTEGER,
-      title TEXT, message TEXT, event_key TEXT
+      title TEXT, message TEXT, event_key TEXT, created_at TEXT,
+      UNIQUE(user_id,event_key)
+    );
+    CREATE TABLE booking (
+      id INTEGER PRIMARY KEY, user_id INTEGER, status TEXT
+    );
+    CREATE TABLE tagihan (
+      id INTEGER PRIMARY KEY, booking_id INTEGER, status TEXT, jatuh_tempo TEXT
     );
     CREATE TABLE fcm_devices (
       id INTEGER PRIMARY KEY, user_id INTEGER, registration_id TEXT,
@@ -20,7 +29,7 @@ function fixture() {
       processing_started_at TEXT, created_at TEXT, sent_at TEXT
     );
   `);
-  database.prepare(`INSERT INTO notifications VALUES (10,1,'complaints',7,'Komplain diproses','Pembaruan','complaint:22')`).run();
+  database.prepare(`INSERT INTO notifications VALUES (10,1,'complaints',7,'Komplain diproses','Pembaruan','complaint:22',CURRENT_TIMESTAMP)`).run();
   database.prepare(`INSERT INTO fcm_outbox VALUES (3,10,'pending',0,CURRENT_TIMESTAMP,NULL,NULL,CURRENT_TIMESTAMP,NULL)`).run();
   const connection = {
     async query(statement) {
@@ -36,6 +45,8 @@ function fixture() {
         .replace(/TIMESTAMPADD\(SECOND,\?,UTC_TIMESTAMP\(3\)\)/g, "datetime('now', '+' || ? || ' seconds')")
         .replace(/\bUTC_TIMESTAMP\(3\)/g, 'CURRENT_TIMESTAMP')
         .replace(/FOR UPDATE/g, '')
+        .replace('ON DUPLICATE KEY UPDATE id=id', 'ON CONFLICT(user_id,event_key) DO NOTHING')
+        .replace('ON DUPLICATE KEY UPDATE notification_id=notification_id', 'ON CONFLICT(notification_id) DO NOTHING')
       );
       if (/^\s*SELECT\b/i.test(statement)) return [query.all(...params)];
       const result = query.run(...params);
@@ -68,6 +79,74 @@ test('FCM outbox sends one privacy-safe complaint push and marks it sent', async
   assert.equal(payload.android.notification.channelId, 'sikos_updates');
   assert.equal(payload.notification.title, 'Komplain diproses');
   assert.equal(database.prepare(`SELECT last_seen_at FROM fcm_devices WHERE id=1`).get().last_seen_at === null, false);
+});
+
+const billingConfig = { fcmEnabled: true, timeZone: 'Asia/Jakarta' };
+
+function billingFixture(eventKey, status, dueOffset) {
+  const { database, pool } = fixture();
+  database.prepare("UPDATE notifications SET module='billing',entity_id=17,title='Pesan lama',message='Rp1.414.000',event_key=? WHERE id=10").run(eventKey);
+  database.prepare("INSERT INTO booking VALUES (9,1,'disetujui')").run();
+  database.prepare("INSERT INTO tagihan VALUES (17,9,?,?)").run(status, addDays(today(billingConfig.timeZone), dueOffset));
+  database.prepare("INSERT INTO fcm_devices VALUES (1,1,'valid-token','android',NULL),(2,2,'other-token','android',NULL)").run();
+  return { database, pool };
+}
+
+for (const [eventKey, status, dueOffset, title, message] of [
+  ['bill-due:17', 'belum_bayar', 3, 'Tagihan sewa segera jatuh tempo',
+    'Tagihan sewa Anda jatuh tempo dalam 3 hari. Ketuk untuk melihat detail.'],
+  ['bill-overdue:17', 'terlambat', -1, 'Tagihan sewa melewati jatuh tempo',
+    'Tagihan sewa Anda belum dibayar. Ketuk untuk melihat detail.'],
+]) {
+  test('billing push routes to the unpaid bill for ' + eventKey, async () => {
+    const { database, pool } = billingFixture(eventKey, status, dueOffset);
+    const sender = {
+      async sendEachForMulticast(payload) {
+        assert.deepEqual(payload.tokens, ['valid-token']);
+        assert.deepEqual(payload.data, {
+          module: 'billing', billId: '17', notificationId: '10', eventKey,
+        });
+        assert.deepEqual(payload.notification, { title, body: message });
+        return { failureCount: 0, responses: [{ success: true }] };
+      },
+    };
+    assert.equal(await processFcmOutbox(pool, billingConfig, sender), 1);
+    assert.equal(database.prepare('SELECT status FROM fcm_outbox WHERE id=3').get().status, 'sent');
+  });
+}
+
+for (const [reason, eventKey, status, dueOffset] of [
+  ['tagihan lunas', 'bill-due:17', 'lunas', 3],
+  ['bukti sedang diperiksa', 'bill-overdue:17', 'menunggu_verifikasi', -1],
+  ['jatuh tempo berubah', 'bill-due:17', 'belum_bayar', 6],
+  ['jadwal lewat', 'bill-overdue:17', 'terlambat', -2],
+  ['notifikasi kuitansi lama', 'proof:17:1', 'lunas', -1],
+]) {
+  test('FCM melewati pengingat yang tidak berlaku karena ' + reason, async () => {
+    const { database, pool } = billingFixture(eventKey, status, dueOffset);
+    let sends = 0;
+    await processFcmOutbox(pool, billingConfig, {
+      async sendEachForMulticast() { sends++; },
+    });
+    assert.equal(sends, 0);
+    assert.equal(database.prepare('SELECT last_error_code FROM fcm_outbox WHERE id=3').get().last_error_code, 'billing/reminder-skipped');
+  });
+}
+
+test('billing keeps proof and receipt in the inbox and queues one reminder', async () => {
+  const { database, pool } = fixture();
+  await notify(pool, 1, 'billing', 17, 'Bukti pembayaran dikirim', 'Sedang diverifikasi.');
+  await notify(pool, 1, 'billing', 17, 'Pembayaran lunas', 'Kuitansi tersedia.', 'proof:17:1');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await notify(pool, 1, 'billing', 17, 'Tagihan segera jatuh tempo', 'Lihat detail.', 'bill-due:17', { push: true });
+  }
+  const rows = database.prepare(`SELECT n.event_key,o.id AS outbox_id FROM notifications n
+    LEFT JOIN fcm_outbox o ON n.id=o.notification_id WHERE n.module='billing' ORDER BY n.id`).all();
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].outbox_id, null);
+  assert.equal(rows[1].outbox_id, null);
+  assert.equal(rows[2].event_key, 'bill-due:17');
+  assert.ok(rows[2].outbox_id);
 });
 
 test('booking decisions send the booking ID only to the tenant’s Android devices', async () => {
