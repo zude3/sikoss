@@ -7,9 +7,10 @@ import 'package:flutter/services.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'data/models/push_target.dart';
+import 'data/models/review_push_target.dart';
+import 'data/repositories/auth_repository.dart';
 import 'data/repositories/billing_repository.dart';
 import 'data/repositories/booking_repository.dart';
-import 'data/repositories/auth_repository.dart';
 import 'data/repositories/catalog_repository.dart';
 import 'data/repositories/complaint_repository.dart';
 import 'data/repositories/notification_repository.dart';
@@ -23,7 +24,9 @@ import 'ui/booking/widgets/booking_pages.dart';
 import 'ui/catalog/widgets/catalog_pages.dart';
 import 'ui/complaints/widgets/complaint_pages.dart';
 import 'ui/core/theme.dart';
+import 'ui/core/widgets.dart';
 import 'ui/home/widgets/sikos_shell.dart';
+import 'ui/reviews/widgets/review_reminder_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -53,6 +56,9 @@ class _SiKosAppState extends State<SiKosApp> {
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   int? _pendingPropertyId;
+  ReviewPushTarget? _pendingReviewPush;
+  bool _openingReviewPush = false;
+  StreamSubscription<ReviewPushTarget>? _reviewPushSubscription;
   PushTarget? _pendingPush;
   bool _openingPush = false;
   StreamSubscription<PushTarget>? _pushOpenedSubscription;
@@ -65,6 +71,7 @@ class _SiKosAppState extends State<SiKosApp> {
   void initState() {
     super.initState();
     auth.addListener(_scheduleProperty);
+    auth.addListener(_schedulePendingReviewPush);
     auth.addListener(_schedulePendingPush);
     auth.addListener(_syncFcmRegistration);
     if (widget.push case final push?) {
@@ -76,6 +83,10 @@ class _SiKosAppState extends State<SiKosApp> {
         _showCatalogBanner,
         onError: _reportPushError,
       );
+      _reviewPushSubscription = push.reviewOpenedMessages.listen((target) {
+        _pendingReviewPush = target;
+        _schedulePendingReviewPush();
+      }, onError: _reportPushError);
       _fcmRegisteredSubscription = push.registrations.listen(
         _syncFcmRegistrationId,
         onError: _reportPushError,
@@ -114,6 +125,68 @@ class _SiKosAppState extends State<SiKosApp> {
         ),
       ),
     );
+  }
+
+  void _schedulePendingReviewPush() {
+    if (_pendingReviewPush == null || auth.user == null || _openingReviewPush) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || auth.user == null || _openingReviewPush) return;
+      _openingReviewPush = true;
+      unawaited(
+        _openPendingReviewPush()
+            .catchError((Object error) {
+              final context = _navigator.currentContext;
+              if (mounted && context != null && context.mounted) {
+                showMessage(
+                  context,
+                  'Pengingat ulasan tidak dapat dibuka. Periksa Ulasan saya.',
+                );
+              }
+            })
+            .whenComplete(() {
+              _openingReviewPush = false;
+              if (mounted) _schedulePendingReviewPush();
+            }),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> _openPendingReviewPush() async {
+    final target = _pendingReviewPush;
+    final navigator = _navigator.currentState;
+    final userId = auth.user?.id;
+    if (target == null || navigator == null || userId == null) return;
+    _pendingReviewPush = null;
+    final notifications = NotificationRepository(auth.service);
+    var bookingId = target.bookingId;
+    if (target.notificationId case final notificationId?) {
+      final entry = await notifications.get(notificationId);
+      final entityId = entry.number('entity_id');
+      if (entry.text('module') != 'reviews' ||
+          entityId < 1 ||
+          (bookingId != null && bookingId != entityId)) {
+        throw const FormatException(
+          'Booking pada pengingat ulasan tidak cocok.',
+        );
+      }
+      bookingId = entityId;
+    }
+    if (!mounted || auth.user?.id != userId || bookingId == null) return;
+    navigator.push<bool>(
+      MaterialPageRoute(
+        builder: (_) => ReviewReminderPage(
+          repository: ReviewRepository(auth.service),
+          bookings: BookingRepository(auth.service),
+          bookingId: bookingId!,
+        ),
+      ),
+    );
+    if (target.notificationId case final notificationId?) {
+      await notifications.read(notificationId);
+    }
   }
 
   void _syncFcmRegistration() {
@@ -301,6 +374,8 @@ class _SiKosAppState extends State<SiKosApp> {
   void dispose() {
     PropertyLinks.listen(null);
     auth.removeListener(_scheduleProperty);
+    auth.removeListener(_schedulePendingReviewPush);
+    unawaited(_reviewPushSubscription?.cancel());
     auth.removeListener(_schedulePendingPush);
     auth.removeListener(_syncFcmRegistration);
     unawaited(_pushOpenedSubscription?.cancel());

@@ -9,23 +9,16 @@ export function getFcmMessaging() {
   if (!getApps().length) {
     const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 
-    if (rawJson) {
-      const serviceAccount = JSON.parse(rawJson);
-      initializeApp({
-        credential: cert({
-          projectId: serviceAccount.project_id,
-          clientEmail: serviceAccount.client_email,
-          privateKey: serviceAccount.private_key,
-        }),
-      });
-    } else {
-      if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-        throw new Error(
-          'Firebase credentials belum diisi. Gunakan GOOGLE_APPLICATION_CREDENTIALS atau FIREBASE_SERVICE_ACCOUNT_JSON.',
-        );
-      }
-      initializeApp({ credential: applicationDefault() });
-    }
+    const serviceAccount = rawJson ? JSON.parse(rawJson) : null;
+    const projectId = serviceAccount?.project_id || process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT;
+    initializeApp({
+      ...(projectId ? { projectId } : {}),
+      credential: serviceAccount ? cert({
+        projectId: serviceAccount.project_id,
+        clientEmail: serviceAccount.client_email,
+        privateKey: serviceAccount.private_key,
+      }) : applicationDefault(),
+    });
   }
 
   messaging = getMessaging();

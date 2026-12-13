@@ -16,6 +16,12 @@ function isInvalidTokenError(code) {
   ].includes(code);
 }
 
+async function waitForReviewDevice(db, jobId) {
+  await sql(db, `UPDATE fcm_outbox SET status='pending',attempts=attempts-1,
+    next_attempt_at=TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(3)),processing_started_at=NULL,
+    last_error_code='reviews/no-device' WHERE id=?`, [60, jobId]);
+}
+
 function errorCode(error) {
   const code = String(error?.code ?? error?.name ?? 'messaging/send-failed');
   const message = typeof error?.message === 'string'
@@ -48,7 +54,7 @@ export async function processFcmOutbox(db, cfg, sender = null) {
     WHERE o.status='pending' AND o.next_attempt_at<=UTC_TIMESTAMP(3)
     ORDER BY o.next_attempt_at,o.id LIMIT 50`);
 
-  const messaging = sender ?? getFcmMessaging();
+  if (!jobs.length) return 0;
   let processed = 0;
 
   for (const job of jobs) {
@@ -65,11 +71,27 @@ export async function processFcmOutbox(db, cfg, sender = null) {
     if (!claimed) continue;
 
     processed++;
+    if (job.module === 'reviews') {
+      const eligible = await one(db, `SELECT b.id FROM booking b
+        WHERE b.id=? AND b.user_id=? AND b.status IN ('disetujui','selesai') AND COALESCE(b.checkout_on,b.tgl_selesai)<=?
+        AND NOT EXISTS (SELECT 1 FROM ulasan v WHERE v.booking_id=b.id)`,
+        [job.entity_id, job.user_id, today(cfg.timeZone ?? 'Asia/Jakarta')]);
+      if (!eligible) {
+        await sql(db, `UPDATE fcm_outbox SET status='failed',processing_started_at=NULL,
+          last_error_code='reviews/not-eligible',retry_device_ids=NULL WHERE id=?`, [job.id]);
+        continue;
+      }
+    }
     const registered = await sql(db, `SELECT id,registration_id FROM fcm_devices
       WHERE user_id=? AND platform='android'`, [job.user_id]);
     const devices = devicesForAttempt(registered, claimed.retry_device_ids);
 
     if (!devices.length) {
+      if (job.module === 'reviews' && claimed.retry_device_ids === null) {
+        // A reminder created before the tenant logs in must wait for device registration.
+        await waitForReviewDevice(db, job.id);
+        continue;
+      }
       await markOutboxSent(db, job.id);
       continue;
     }
@@ -93,21 +115,22 @@ export async function processFcmOutbox(db, cfg, sender = null) {
           continue;
         }
       }
+      const messaging = sender ?? getFcmMessaging();
       const response = await messaging.sendEachForMulticast({
         tokens,
         notification: {
           title: reminder?.title ?? job.title,
-          body: reminder?.message ?? (booking ? 'Lihat hasil pengajuan di SiKos.' : 'Ada pembaruan pada komplain Anda.'),
+          body: reminder?.message ?? (job.module === 'reviews' ? job.message : booking ? 'Lihat hasil pengajuan di SiKos.' : 'Ada pembaruan pada komplain Anda.'),
         },
         data: {
           module: String(job.module),
-          [billing ? 'billId' : booking ? 'bookingId' : 'complaintId']: String(job.entity_id),
+          [billing ? 'billId' : booking || job.module === 'reviews' ? 'bookingId' : 'complaintId']: String(job.entity_id),
           notificationId: String(job.notification_id),
           eventKey: job.event_key ?? '',
         },
         android: {
           priority: 'high',
-          notification: { channelId: 'sikos_updates' },
+          notification: { channelId: 'sikos_updates', tag: 'sikos-' + job.notification_id },
         },
       });
 
@@ -129,6 +152,9 @@ export async function processFcmOutbox(db, cfg, sender = null) {
 
       if (retryIds.length) {
         await retryOutboxJob(db, job.id, attempts, 'messaging/send-failed', retryIds);
+      } else if (job.module === 'reviews' && claimed.retry_device_ids === null &&
+        response.responses.every(result => isInvalidTokenError(result?.error?.code))) {
+        await waitForReviewDevice(db, job.id);
       } else {
         await markOutboxSent(db, job.id);
       }

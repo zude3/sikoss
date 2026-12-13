@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:sikos/data/models/push_target.dart';
+import 'package:sikos/data/models/review_push_target.dart';
 import 'package:sikos/data/services/firebase_messaging_service.dart';
 import 'package:sikos/main.dart';
 
@@ -17,6 +18,8 @@ class TestPush extends Fake implements FirebaseMessagingService {
 
   @override
   Stream<PushTarget> get openedMessages => opened.stream;
+  @override
+  Stream<ReviewPushTarget> get reviewOpenedMessages => const Stream.empty();
   @override
   Stream<({PushTarget target, String title})> get catalogBanners =>
       const Stream.empty();
@@ -96,7 +99,7 @@ void main() {
                 'token': 'test-token',
                 'user': {'id': 1, 'name': 'Penyewa Uji'},
               },
-              '/api/notifications' || '/api/catalog/properties' => [],
+              '/api/notifications' || '/api/catalog/properties' || '/api/bookings' || '/api/reviews/mine' => [],
               '/api/notifications/108' => {
                 'module': 'billing',
                 'entity_id': 17,

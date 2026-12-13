@@ -17,6 +17,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val notificationChannel = "sikos_updates"
     private val notificationIdExtra = "id.sikos.sikos.NOTIFICATION_ID"
+    private val notificationDataExtra = "id.sikos.sikos.NOTIFICATION_DATA"
     private val notificationBillIdExtra = "id.sikos.sikos.NOTIFICATION_BILL_ID"
     private var deviceChannel: MethodChannel? = null
     private var linkChannel: MethodChannel? = null
@@ -45,7 +46,7 @@ class MainActivity : FlutterActivity() {
         setIntent(intent)
         receiveLink(intent)
         if (pendingLink != null) linkChannel?.invokeMethod("propertyLinkReceived", null)
-        if (intent.hasExtra(notificationIdExtra) || intent.hasExtra(notificationBillIdExtra)) {
+        if (intent.hasExtra(notificationIdExtra) || intent.hasExtra(notificationDataExtra) || intent.hasExtra(notificationBillIdExtra)) {
             deviceChannel?.invokeMethod("notificationOpened", null)
         }
     }
@@ -75,6 +76,12 @@ class MainActivity : FlutterActivity() {
                         val id = intent.getIntExtra(notificationIdExtra, -1)
                         intent.removeExtra(notificationIdExtra)
                         result.success(id.takeIf { it > 0 })
+                    }
+                    "takeNotificationData" -> {
+                        val data = intent.getStringExtra(notificationDataExtra)
+                        intent.removeExtra(notificationDataExtra)
+                        if (data != null) intent.removeExtra(notificationIdExtra)
+                        result.success(data)
                     }
                     "takeBillingNotification" -> {
                         val billId = intent.getLongExtra(notificationBillIdExtra, -1)
@@ -140,7 +147,10 @@ class MainActivity : FlutterActivity() {
                         if (allowed && id != null && title != null && body != null) {
                             val open = Intent(this, MainActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            if (billId != null) {
+                            val data = call.argument<String>("data")
+                            if (data != null) {
+                                open.putExtra(notificationDataExtra, data)
+                            } else if (billId != null) {
                                 open.putExtra(notificationBillIdExtra, billId)
                             } else {
                                 open.putExtra(notificationIdExtra, id)

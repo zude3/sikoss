@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/push_target.dart';
+import '../models/review_push_target.dart';
 import 'device_service.dart';
 
 @pragma('vm:entry-point')
@@ -23,6 +24,7 @@ class FirebaseMessagingService {
   final FirebaseMessaging _messaging;
   final DeviceService _device;
   final _openedMessages = StreamController<PushTarget>.broadcast();
+  final _openedReviews = StreamController<ReviewPushTarget>.broadcast();
   final _catalogBanners =
       StreamController<({PushTarget target, String title})>.broadcast();
   final _registrationMessages = StreamController<String>.broadcast();
@@ -35,6 +37,7 @@ class FirebaseMessagingService {
   bool _started = false;
 
   Stream<PushTarget> get openedMessages => _openedMessages.stream;
+  Stream<ReviewPushTarget> get reviewOpenedMessages => _openedReviews.stream;
   Stream<({PushTarget target, String title})> get catalogBanners =>
       _catalogBanners.stream;
   Stream<String> get registrations => _registrationMessages.stream;
@@ -104,6 +107,7 @@ class FirebaseMessagingService {
     await _tokenRefreshSubscription?.cancel();
     await _unregisteredSubscription?.cancel();
     await _openedMessages.close();
+    await _openedReviews.close();
     await _catalogBanners.close();
     await _registrationMessages.close();
     await _unregistrationMessages.close();
@@ -111,6 +115,11 @@ class FirebaseMessagingService {
 
   Future<void> _showForeground(RemoteMessage message) async {
     final target = PushTarget.fromData(message.data);
+    final review = ReviewPushTarget.fromData(message.data);
+    if (message.data['module'] == 'reviews' && review == null) {
+      _reportInvalidMessage(message);
+      return;
+    }
     final title = message.notification?.title;
     if (PushTarget.moduleFromData(message.data) == PushModule.catalog) {
       if (target == null) {
@@ -123,7 +132,7 @@ class FirebaseMessagingService {
       ));
       return;
     }
-    final notificationId = target?.notificationId;
+    final notificationId = review?.notificationId ?? target?.notificationId;
     final body = message.notification?.body;
     if (notificationId == null && (title == null || body == null)) {
       _reportInvalidMessage(message);
@@ -137,6 +146,7 @@ class FirebaseMessagingService {
       displayId,
       title ?? 'Pembaruan SiKos',
       body ?? 'Ada pembaruan pada akun Anda.',
+      data: review != null ? message.data : null,
       billId: notificationId == null && target?.module == PushModule.billing
           ? target?.entityId
           : null,
@@ -144,6 +154,15 @@ class FirebaseMessagingService {
   }
 
   void _emitOpenedMessage(RemoteMessage message) {
+    if (message.data['module'] == 'reviews') {
+      final target = ReviewPushTarget.fromData(message.data);
+      if (target == null) {
+        _reportInvalidMessage(message);
+        return;
+      }
+      _openedReviews.add(target);
+      return;
+    }
     if (PushTarget.moduleFromData(message.data) == null) return;
     final target = PushTarget.fromData(message.data);
     if (target == null) {

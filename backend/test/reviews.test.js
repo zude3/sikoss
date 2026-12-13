@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
-import { reviewRoutes } from '../src/modules/reviews/routes.js';
+import { remindReviews, reviewRoutes } from '../src/modules/reviews/routes.js';
+import { processFcmOutbox } from '../src/modules/fcm/worker.js';
 
 const originalComment = 'Kos nyaman dan WiFi cepat.';
 const duplicateMessage = 'Kamu sudah pernah mengirim ulasan yang sama untuk kos ini.';
@@ -23,6 +24,18 @@ async function fixture(t) {
       updated_at TEXT DEFAULT '2026-12-10 08:00:00'
     );
     CREATE TABLE ulasan_foto (id INTEGER PRIMARY KEY, ulasan_id INTEGER, path TEXT, mime TEXT, photo BLOB);
+    CREATE TABLE notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, module TEXT, entity_id INTEGER,
+      title TEXT, message TEXT, event_key TEXT, created_at TEXT, UNIQUE(user_id,event_key)
+    );
+    CREATE TABLE fcm_outbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, notification_id INTEGER UNIQUE, status TEXT,
+      attempts INTEGER, next_attempt_at TEXT, last_error_code TEXT,
+      processing_started_at TEXT, created_at TEXT, sent_at TEXT, retry_device_ids TEXT
+    );
+    CREATE TABLE fcm_devices (
+      id INTEGER PRIMARY KEY, user_id INTEGER, registration_id TEXT, platform TEXT, last_seen_at TEXT
+    );
     INSERT INTO users VALUES (1,'Penyewa satu'),(2,'Penyewa dua');
     INSERT INTO kos VALUES (1,'Kos Dahlia',1),(2,'Kos Melati',1);
     INSERT INTO kamar VALUES (1,1),(2,2);
@@ -46,6 +59,11 @@ async function fixture(t) {
     release() {},
     async execute(statement, params = []) {
       const query = database.prepare(statement.replace(/\s+FOR UPDATE\b/g, '')
+        .replaceAll("CONCAT('review:',b.id)", "('review:' || b.id)")
+        .replaceAll('ON DUPLICATE KEY UPDATE id=id', 'ON CONFLICT DO NOTHING')
+        .replaceAll('ON DUPLICATE KEY UPDATE notification_id=notification_id', 'ON CONFLICT(notification_id) DO NOTHING')
+        .replaceAll('UTC_TIMESTAMP(3)-INTERVAL 10 MINUTE', "datetime('now','-10 minutes')")
+        .replaceAll('TIMESTAMPADD(SECOND,?,UTC_TIMESTAMP(3))', "datetime('now', '+' || ? || ' seconds')")
         .replaceAll('UTC_TIMESTAMP(3)', 'CURRENT_TIMESTAMP'));
       if (/^\s*SELECT\b/i.test(statement)) return [query.all(...params)];
       const result = query.run(...params);
@@ -78,7 +96,7 @@ async function fixture(t) {
     });
     return { status: response.status, data: response.status === 204 ? null : await response.json() };
   };
-  return { database, request, addReview };
+  return { database, pool, request, addReview };
 }
 
 test('search ignores letter case and preserves the full property rating summary', async t => {
@@ -314,4 +332,134 @@ test('comparison refresh reflects review creation, changes, and deletion', async
   assert.equal((await request('/compare?first=1&second=2')).data.higher_rated_property_id, 2);
   assert.equal((await request('/' + reviewId, { method: 'DELETE' })).status, 204);
   assert.equal((await request('/compare?first=1&second=2')).data.comparable, false);
+});
+
+test('review reminders queue one notification and one push for each eligible booking', async t => {
+  const { database, pool } = await fixture(t);
+  database.exec(`INSERT INTO booking (id,kamar_id,user_id,status,tgl_selesai) VALUES
+    (9,1,1,'dibatalkan','2020-01-01'),(10,1,1,'menunggu','2020-01-01')`);
+  await remindReviews(pool, '2026-12-13');
+  await remindReviews(pool, '2026-12-13');
+  const notifications = database.prepare('SELECT user_id,entity_id,event_key FROM notifications ORDER BY entity_id').all();
+  assert.deepEqual(notifications.map(row => ({ ...row })), [
+    { user_id: 1, entity_id: 2, event_key: 'review:2' },
+    { user_id: 1, entity_id: 3, event_key: 'review:3' },
+    { user_id: 1, entity_id: 6, event_key: 'review:6' },
+    { user_id: 2, entity_id: 8, event_key: 'review:8' },
+  ]);
+  assert.equal(database.prepare('SELECT COUNT(*) AS total FROM fcm_outbox').get().total, 4);
+});
+
+test('legacy review reminders gain a push job without duplicating their inbox entry', async t => {
+  const { database, pool } = await fixture(t);
+  database.exec(`INSERT INTO notifications (id,user_id,module,entity_id,title,message,event_key)
+    VALUES (50,1,'reviews',2,'Ceritakan pengalamanmu','Pengingat lama','review:2')`);
+  await remindReviews(pool, '2026-12-13');
+  await remindReviews(pool, '2026-12-13');
+  assert.equal(database.prepare("SELECT COUNT(*) AS total FROM notifications WHERE event_key='review:2'").get().total, 1);
+  assert.equal(database.prepare('SELECT COUNT(*) AS total FROM fcm_outbox WHERE notification_id=50').get().total, 1);
+});
+
+test('an outbox failure rolls back the reminder so the next run can retry it', async t => {
+  const { database, pool } = await fixture(t);
+  database.exec(`CREATE TRIGGER reject_push BEFORE INSERT ON fcm_outbox BEGIN
+    SELECT RAISE(ABORT, 'simulated outbox failure'); END`);
+  await assert.rejects(remindReviews(pool, '2026-12-13'), /simulated outbox failure/);
+  assert.equal(database.prepare('SELECT COUNT(*) AS total FROM notifications').get().total, 0);
+  database.exec('DROP TRIGGER reject_push');
+  await remindReviews(pool, '2026-12-13');
+  assert.equal(database.prepare('SELECT COUNT(*) AS total FROM fcm_outbox').get().total, 4);
+});
+
+test('a review reminder targets only its owner and contains review navigation identifiers', async t => {
+  const { database, pool } = await fixture(t);
+  database.exec(`UPDATE booking SET tgl_selesai='2999-01-01' WHERE id<>2;
+    UPDATE booking SET checkout_on='2000-01-01', tgl_selesai='2999-01-01' WHERE id=2;
+    INSERT INTO fcm_devices VALUES (1,1,'tenant-one-token','android',NULL),(2,2,'other-tenant-token','android',NULL)`);
+  await remindReviews(pool, '2026-12-13');
+  const sent = [];
+  const sender = { async sendEachForMulticast(payload) {
+    sent.push(payload);
+    return { failureCount: 0, responses: [{ success: true }] };
+  } };
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 1);
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }, sender), 0);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].tokens, ['tenant-one-token']);
+  assert.deepEqual(sent[0].data, {
+    module: 'reviews', bookingId: '2', notificationId: '1', eventKey: 'review:2',
+  });
+  assert.equal(sent[0].notification.title, 'Ceritakan pengalamanmu');
+  assert.match(sent[0].notification.body, /Kos Dahlia/);
+  assert.equal(sent[0].android.notification.channelId, 'sikos_updates');
+});
+
+test('review pushes wait for device registration without consuming delivery retries', async t => {
+  const { database, pool } = await fixture(t);
+  database.exec(`UPDATE booking SET tgl_selesai='2999-01-01' WHERE id<>2;
+    UPDATE booking SET tgl_selesai='2000-01-01' WHERE id=2`);
+  await remindReviews(pool, '2026-12-13');
+  let sent = 0;
+  const sender = { async sendEachForMulticast() {
+    sent++;
+    return { failureCount: 0, responses: [{ success: true }] };
+  } };
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  const waiting = database.prepare('SELECT status,attempts,last_error_code FROM fcm_outbox').get();
+  assert.deepEqual({ ...waiting }, { status: 'pending', attempts: 0, last_error_code: 'reviews/no-device' });
+  assert.equal(sent, 0);
+  database.exec(`INSERT INTO fcm_devices VALUES (1,1,'registered-later','android',NULL);
+    UPDATE fcm_outbox SET next_attempt_at=CURRENT_TIMESTAMP`);
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  assert.equal(sent, 1);
+  assert.equal(database.prepare('SELECT status FROM fcm_outbox').get().status, 'sent');
+});
+
+test('queued review reminders stop when a review is submitted or the lease changes', async t => {
+  const { database, pool, addReview } = await fixture(t);
+  database.exec(`UPDATE booking SET tgl_selesai='2000-01-01' WHERE id IN (2,3,6,8)`);
+  await remindReviews(pool, '2026-12-13');
+  addReview(2, 1, 1, 5, 'Ulasan dikirim sebelum pengingat diterima.');
+  database.exec(`UPDATE booking SET tgl_selesai='2999-01-01' WHERE id=3;
+    UPDATE booking SET status='dibatalkan' WHERE id=6;
+    INSERT INTO fcm_devices VALUES (1,1,'tenant-one-token','android',NULL),(2,2,'tenant-two-token','android',NULL)`);
+  const recipients = [];
+  const sender = { async sendEachForMulticast(payload) {
+    recipients.push(payload.data.bookingId);
+    return { failureCount: 0, responses: [{ success: true }] };
+  } };
+  await processFcmOutbox(pool, { fcmEnabled: true }, sender);
+  assert.deepEqual(recipients, ['8']);
+  assert.equal(database.prepare("SELECT COUNT(*) AS total FROM fcm_outbox WHERE status='failed' AND last_error_code='reviews/not-eligible'").get().total, 3);
+});
+
+test('an idle FCM worker does not require Firebase credentials', async t => {
+  const { pool } = await fixture(t);
+  assert.equal(await processFcmOutbox(pool, { fcmEnabled: true }), 0);
+});
+
+test('an expired review token is removed while its reminder waits for a new registration', async t => {
+  const { database, pool } = await fixture(t);
+  database.exec(`UPDATE booking SET tgl_selesai='2999-01-01' WHERE id<>2;
+    UPDATE booking SET checkout_on='2000-01-01', tgl_selesai='2999-01-01' WHERE id=2;
+    INSERT INTO fcm_devices VALUES (1,1,'expired-token','android',NULL)`);
+  await remindReviews(pool, '2026-12-13');
+  await processFcmOutbox(pool, { fcmEnabled: true }, {
+    async sendEachForMulticast() {
+      return { failureCount: 1, responses: [{ success: false,
+        error: { code: 'messaging/registration-token-not-registered' } }] };
+    },
+  });
+  assert.equal(database.prepare('SELECT COUNT(*) AS total FROM fcm_devices').get().total, 0);
+  assert.deepEqual({ ...database.prepare('SELECT status,attempts FROM fcm_outbox').get() },
+    { status: 'pending', attempts: 0 });
+  database.exec(`INSERT INTO fcm_devices VALUES (2,1,'new-token','android',NULL);
+    UPDATE fcm_outbox SET next_attempt_at=CURRENT_TIMESTAMP`);
+  await processFcmOutbox(pool, { fcmEnabled: true }, {
+    async sendEachForMulticast(payload) {
+      assert.deepEqual(payload.tokens, ['new-token']);
+      return { failureCount: 0, responses: [{ success: true }] };
+    },
+  });
+  assert.equal(database.prepare('SELECT status FROM fcm_outbox').get().status, 'sent');
 });
