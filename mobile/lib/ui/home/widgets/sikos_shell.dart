@@ -11,6 +11,7 @@ import '../../../data/repositories/complaint_repository.dart';
 import '../../../data/repositories/notification_repository.dart';
 import '../../../data/repositories/review_repository.dart';
 import '../../../data/services/device_service.dart';
+import '../../../data/services/firebase_messaging_service.dart';
 import '../../../domain/models/record.dart';
 import '../../auth/widgets/login_page.dart';
 import '../../billing/widgets/billing_pages.dart';
@@ -26,8 +27,9 @@ import '../../reviews/widgets/review_home_page.dart';
 import '../../reviews/widgets/review_pages.dart';
 
 class SiKosShell extends StatefulWidget {
-  const SiKosShell(this.auth, {super.key});
+  const SiKosShell(this.auth, {super.key, this.push});
   final AuthRepository auth;
+  final FirebaseMessagingService? push;
   @override
   State<SiKosShell> createState() => _SiKosShellState();
 }
@@ -129,9 +131,20 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
 
   Future<void> openInbox() async {
     try {
-      await DeviceService().enableNotifications();
-    } on PlatformException {
-      // Permission is optional for the in-app inbox.
+      if (widget.push case final push?) {
+        await push.requestPermission();
+      } else {
+        await DeviceService().enableNotifications();
+      }
+    } on PlatformException catch (error, stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'sikos notifications',
+          context: ErrorDescription('while requesting notification permission'),
+        ),
+      );
     } on MissingPluginException {
       // The in-app inbox works outside Android too.
     }
@@ -146,7 +159,13 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
       title: tab == 0
           ? const Brand()
           : Text(
-              ['Beranda', 'Pencarian', 'Daftar booking', 'Daftar tagihan'][tab],
+              [
+                'Beranda',
+                'Pencarian',
+                'Daftar booking',
+                'Daftar tagihan',
+                'Komplain',
+              ][tab],
             ),
       actions: [
         ListenableBuilder(
@@ -170,7 +189,9 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
               'Kamu dapat masuk kembali dengan akun yang sama.',
               'Keluar',
             )) {
-              await widget.auth.signOut();
+              await widget.auth.signOut(
+                registrationId: widget.push?.currentRegistrationToken,
+              );
             }
           },
           itemBuilder: (_) => const [
@@ -202,7 +223,12 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
         reviews: reviews,
       ),
       2 => BookingListPage(repository: bookings, onSearch: () => select(1)),
-      _ => BillingListPage(repository: billing),
+      3 => BillingListPage(repository: billing),
+      _ => ComplaintListPage(
+        repository: complaints,
+        bookings: bookings,
+        embedded: true,
+      ),
     },
     bottomNavigationBar: NavigationBar(
       selectedIndex: tab,
@@ -223,6 +249,10 @@ class _SiKosShellState extends State<SiKosShell> with WidgetsBindingObserver {
         NavigationDestination(
           icon: Glyph('2321f', color: primary),
           label: 'Tagihan',
+        ),
+        NavigationDestination(
+          icon: Glyph('3de73', color: primary),
+          label: 'Komplain',
         ),
       ],
     ),

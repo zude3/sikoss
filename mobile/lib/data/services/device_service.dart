@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 
 class DeviceService {
   static const _channel = MethodChannel('id.sikos.sikos/device');
+  static final _shownNotificationIds = <int>{};
 
   Future<void> addCalendar({
     required String title,
@@ -53,10 +54,20 @@ class DeviceService {
     );
   }
 
-  Future<void> showNotification(int id, String title, String body) =>
-      _channel.invokeMethod<void>('notification', {
+  Future<void> showNotification(int id, String title, String body) async {
+    if (!_shownNotificationIds.add(id)) return;
+    try {
+      await _channel.invokeMethod<void>('notification', {
         'id': id,
         'title': title,
         'body': body,
       });
+    } on PlatformException {
+      _shownNotificationIds.remove(id);
+      rethrow;
+    } on MissingPluginException {
+      _shownNotificationIds.remove(id);
+      rethrow;
+    }
+  }
 }

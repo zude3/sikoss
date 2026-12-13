@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../domain/models/record.dart';
 import '../services/api_service.dart';
 
@@ -56,4 +58,7 @@ class BookingRepository {
 
   Future<void> cancel(int id, int version) async =>
       _api.request('DELETE', '/bookings/$id', query: {'version': '$version'});
+
+  Future<Uint8List> complaintPhoto(int complaintId, int photoId) =>
+      _api.bytes('/complaints/$complaintId/photos/$photoId');
 }

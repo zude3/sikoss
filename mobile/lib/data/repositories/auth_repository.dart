@@ -1,11 +1,12 @@
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 
 import '../../domain/models/record.dart';
 import '../services/api_service.dart';
 
 class AuthRepository extends ChangeNotifier {
-  AuthRepository(String baseUrl) {
-    service = ApiService(baseUrl, () => _token);
+  AuthRepository(String baseUrl, {http.Client? client}) {
+    service = ApiService(baseUrl, () => _token, client: client);
   }
 
   late final ApiService service;
@@ -28,8 +29,15 @@ class AuthRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> signOut() async {
+  Future<void> signOut({String? registrationId}) async {
     try {
+      if (registrationId != null) {
+        await service.request(
+          'DELETE',
+          '/devices/fcm-token',
+          body: {'registrationId': registrationId},
+        );
+      }
       await service.request('POST', '/auth/logout');
     } on ApiProblem {
       // The on-device session still ends when the network is unavailable.

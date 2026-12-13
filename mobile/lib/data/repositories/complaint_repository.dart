@@ -39,6 +39,12 @@ class ComplaintRepository {
   Future<void> confirm(int id) async =>
       _api.request('POST', '/complaints/$id/confirm');
 
+  Future<void> reportNotResolved(int id, String reason) async => _api.request(
+    'POST',
+    '/complaints/$id/not-resolved',
+    body: {'reason': reason},
+  );
+
   Future<void> rate(int id, int stars, String comment) async => _api.request(
     'POST',
     '/complaints/$id/rating',

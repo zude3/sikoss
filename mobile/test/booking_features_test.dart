@@ -96,6 +96,16 @@ void main() {
         'http://sikos.test',
         () => 'tenant',
         client: MockClient((request) async {
+          if (request.url.path == '/api/complaints/7/photos/11') {
+            return http.Response.bytes(
+              base64Decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAF'
+                'gAI/akRWTAAAAAElFTkSuQmCC',
+              ),
+              200,
+              headers: {'Content-Type': 'image/png'},
+            );
+          }
           expect(request.url.path, '/api/bookings/42');
           return http.Response(
             jsonEncode({
@@ -108,6 +118,17 @@ void main() {
               'ends_on': '2027-01-12',
               'months': 1,
               'timeline': [],
+              'complaints': [
+                {
+                  'id': 7,
+                  'category': 'Air & pipa',
+                  'description': 'Keran bocor',
+                  'status': 'received',
+                  'photos': [
+                    {'id': 11},
+                  ],
+                },
+              ],
             }),
             200,
           );
@@ -118,7 +139,10 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: BookingDetailPage(repository: repository, id: 42)),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('Lihat foto'), findsNothing);
+    expect(find.text('Komplain booking'), findsOneWidget);
     final expectedDetails = {
       'code': 'BK-0042',
       'property': 'Kos Dahlia',
@@ -131,9 +155,11 @@ void main() {
       ('Simpan PDF', false),
     ]) {
       await tester.tap(find.text('Ekspor PDF booking'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text(label));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(calls.last.method, 'exportBookingPdf');
       expect(calls.last.arguments, {...expectedDetails, 'share': sharing});
     }
