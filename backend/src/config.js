@@ -18,6 +18,9 @@ export function config() {
   if (androidLinkFingerprints.some(value => !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(value))) {
     throw new Error('SIKOS_LINK_CERT_SHA256 tidak valid.');
   }
+  if (!['true', 'false'].includes((process.env.FCM_ENABLED || 'true').toLowerCase())) {
+    throw new Error('FCM_ENABLED harus true atau false.');
+  }
   return {
     host: process.env.HOST || '127.0.0.1',
     port: integer('PORT', 3000, 1, 65535),
@@ -34,5 +37,6 @@ export function config() {
     paymentCodeTtlMinutes: integer('PAYMENT_CODE_TTL_MINUTES', 1440, 1, 10080),
     billingSimulationUsers: [...new Set(simulationUsers.map(Number))],
     demo: process.env.DEMO_DATA === 'true',
+    fcmEnabled: (process.env.FCM_ENABLED || 'true').toLowerCase() === 'true',
   };
 }

@@ -20,6 +20,7 @@ class MainActivity : FlutterActivity() {
     private var deviceChannel: MethodChannel? = null
     private var linkChannel: MethodChannel? = null
     private var pendingLink: String? = null
+    private val bookingPdf by lazy { BookingPdfExport(this) }
 
     private fun receiveLink(intent: Intent) {
         if (intent.action != Intent.ACTION_VIEW) return
@@ -28,6 +29,14 @@ class MainActivity : FlutterActivity() {
         // Android App Links verify both schemes. Use HTTPS for routing either one.
         pendingLink = uri.buildUpon().scheme("https").build().toString()
         intent.data = null
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == BookingPdfExport.CREATE_DOCUMENT) {
+            bookingPdf.finishSave(resultCode, data?.data)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -104,6 +113,7 @@ class MainActivity : FlutterActivity() {
                             result.error("NO_SHARE_TARGET", "Menu berbagi tidak tersedia.", null)
                         }
                     }
+                    "exportBookingPdf" -> bookingPdf.export(call, result)
                     "enableNotifications" -> {
                         if (Build.VERSION.SDK_INT >= 33 &&
                             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&

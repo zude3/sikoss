@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -16,9 +17,11 @@ class ComplaintListPage extends StatefulWidget {
     super.key,
     required this.repository,
     required this.bookings,
+    this.embedded = false,
   });
   final ComplaintRepository repository;
   final BookingRepository bookings;
+  final bool embedded;
   @override
   State<ComplaintListPage> createState() => _ComplaintListPageState();
 }
@@ -47,7 +50,16 @@ class _ComplaintListPageState extends State<ComplaintListPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Daftar komplain')),
+    appBar: widget.embedded
+        ? null
+        : AppBar(title: const Text('Daftar komplain')),
+    floatingActionButton: widget.embedded
+        ? FloatingActionButton.extended(
+            onPressed: create,
+            icon: const Icon(Icons.add),
+            label: const Text('Buat komplain'),
+          )
+        : null,
     body: AsyncBody(
       model: vm,
       retry: vm.load,
@@ -143,12 +155,14 @@ class _ComplaintListPageState extends State<ComplaintListPage> {
         );
       },
     ),
-    bottomNavigationBar: SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: SikosButton('Buat komplain', onPressed: create),
-      ),
-    ),
+    bottomNavigationBar: widget.embedded
+        ? null
+        : SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: SikosButton('Buat komplain', onPressed: create),
+            ),
+          ),
   );
 }
 
@@ -203,6 +217,59 @@ class _ComplaintDetailPageState extends State<ComplaintDetailPage> {
       showMessage(context, vm.error ?? 'Status komplain tidak dapat diubah.');
     } else if (!vm.value!.has('handling_rating')) {
       await rate();
+    }
+  }
+
+  Future<void> reportNotResolved() async {
+    var reasonText = '';
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Perbaikan belum tuntas?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Jelaskan bagian yang masih perlu diperbaiki agar penanganan dapat dilanjutkan.',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                autofocus: true,
+                maxLength: 200,
+                onChanged: (value) => setDialogState(() => reasonText = value),
+                decoration: const InputDecoration(
+                  labelText: 'Alasan',
+                  hintText: 'Contoh: keran masih bocor',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Kembali'),
+            ),
+            FilledButton(
+              onPressed: reasonText.trim().length < 5
+                  ? null
+                  : () => Navigator.pop(context, reasonText.trim()),
+              child: const Text('Kirim dan lanjutkan penanganan'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || reason == null) return;
+    if (!await vm.reportNotResolved(reason)) {
+      if (mounted) {
+        showMessage(context, vm.error ?? 'Permintaan belum dapat dikirim.');
+      }
+      return;
+    }
+    if (mounted) {
+      showMessage(context, 'Komplain dikirim kembali untuk penanganan.');
     }
   }
 
@@ -291,16 +358,57 @@ class _ComplaintDetailPageState extends State<ComplaintDetailPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(row.text('description')),
-                    for (final (index, image) in row.records('photos').indexed)
-                      TextButton.icon(
-                        onPressed: () => openPhoto(
-                          context,
-                          'Foto masalah ${index + 1}',
-                          widget.repository.photo(row.id, photoId: image.id),
-                        ),
-                        icon: const Icon(Icons.image_outlined),
-                        label: Text('Lihat foto ${index + 1}'),
+                    if (row.records('photos').isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      GridView.count(
+                        crossAxisCount: 3,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        childAspectRatio: 1,
+                        children: [
+                          for (final (index, image)
+                              in row.records('photos').indexed)
+                            FutureBuilder(
+                              future: widget.repository.photo(
+                                row.id,
+                                photoId: image.id,
+                              ),
+                              builder: (context, snapshot) {
+                                if (!snapshot.hasData) {
+                                  return const Panel(
+                                    child: Center(
+                                      child: CircularProgressIndicator(),
+                                    ),
+                                  );
+                                }
+                                return Material(
+                                  clipBehavior: Clip.antiAlias,
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: InkWell(
+                                    onTap: () => openPhoto(
+                                      context,
+                                      'Foto masalah ${index + 1}',
+                                      widget.repository.photo(
+                                        row.id,
+                                        photoId: image.id,
+                                      ),
+                                    ),
+                                    child: Image.memory(
+                                      snapshot.data!,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) => const Icon(
+                                        Icons.broken_image_outlined,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
                       ),
+                    ],
                   ],
                 ),
               ),
@@ -381,11 +489,80 @@ class _ComplaintDetailPageState extends State<ComplaintDetailPage> {
                   'Konfirmasi selesai',
                   onPressed: vm.busy ? null : confirm,
                 ),
+              if (status == 'ready')
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: vm.busy ? null : reportNotResolved,
+                    icon: const Icon(Icons.replay_outlined),
+                    label: const Text('Belum sepenuhnya diselesaikan'),
+                  ),
+                ),
             ],
           ),
         );
       },
     ),
+  );
+}
+
+class _ComplaintPhotoTile extends StatelessWidget {
+  const _ComplaintPhotoTile({
+    required this.title,
+    required this.bytes,
+    required this.busy,
+    required this.onRemove,
+    required this.onOpen,
+  });
+  final String title;
+  final Future<Uint8List> bytes;
+  final bool busy;
+  final VoidCallback onRemove;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      FutureBuilder<Uint8List>(
+        future: bytes,
+        builder: (context, snapshot) {
+          if (snapshot.hasError || snapshot.data == null) {
+            return const Panel(
+              child: Center(child: Icon(Icons.broken_image_outlined)),
+            );
+          }
+          return Material(
+            clipBehavior: Clip.antiAlias,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              onTap: onOpen,
+              child: Image.memory(
+                snapshot.data!,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) =>
+                    const Icon(Icons.broken_image_outlined),
+              ),
+            ),
+          );
+        },
+      ),
+      Positioned(
+        top: 4,
+        right: 4,
+        child: Material(
+          color: Colors.white,
+          shape: const CircleBorder(),
+          child: IconButton(
+            tooltip: 'Hapus $title',
+            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+            padding: EdgeInsets.zero,
+            onPressed: busy ? null : onRemove,
+            icon: const Icon(Icons.close, size: 18),
+          ),
+        ),
+      ),
+    ],
   );
 }
 
@@ -538,53 +715,75 @@ class _ComplaintFormPageState extends State<ComplaintFormPage> {
                   style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                 ),
                 const SizedBox(height: 8),
-                for (final (index, photoId) in existingPhotoIds.indexed)
-                  ListTile(
-                    title: Text('Foto tersimpan ${index + 1}'),
-                    onTap: () => openPhoto(
-                      context,
-                      'Foto komplain',
-                      widget.repository.photo(
-                        widget.item!.id,
-                        photoId: photoId,
-                      ),
-                    ),
-                    trailing: IconButton(
-                      tooltip: 'Hapus foto tersimpan',
-                      onPressed: vm.busy
-                          ? null
-                          : () => setState(
-                              () => existingPhotoIds.remove(photoId),
-                            ),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ),
-                for (final file in files)
-                  ListTile(
-                    title: Text(file.name),
-                    onTap: () => openPhoto(
-                      context,
-                      'Pratinjau foto',
-                      file.readAsBytes(),
-                    ),
-                    trailing: IconButton(
-                      tooltip: 'Hapus foto',
-                      onPressed: vm.busy
-                          ? null
-                          : () => setState(() => files.remove(file)),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ),
-                if (!vm.busy)
-                  PhotoField(
-                    onChanged: (file) {
-                      if (files.length + existingPhotoIds.length >= 3) {
-                        showMessage(context, 'Lampirkan maksimal 3 foto.');
-                        return;
-                      }
-                      setState(() => files.add(file));
-                    },
-                  ),
+                Builder(
+                  builder: (context) {
+                    final photoCount = existingPhotoIds.length + files.length;
+                    return Column(
+                      children: [
+                        if (existingPhotoIds.isNotEmpty || files.isNotEmpty)
+                          GridView.count(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            childAspectRatio: 0.82,
+                            children: [
+                              for (final (index, photoId)
+                                  in existingPhotoIds.indexed)
+                                _ComplaintPhotoTile(
+                                  title: 'Foto tersimpan ${index + 1}',
+                                  bytes: widget.repository.photo(
+                                    widget.item!.id,
+                                    photoId: photoId,
+                                  ),
+                                  busy: vm.busy,
+                                  onRemove: () => setState(
+                                    () => existingPhotoIds.remove(photoId),
+                                  ),
+                                  onOpen: () => openPhoto(
+                                    context,
+                                    'Foto komplain',
+                                    widget.repository.photo(
+                                      widget.item!.id,
+                                      photoId: photoId,
+                                    ),
+                                  ),
+                                ),
+                              for (final (index, file) in files.indexed)
+                                _ComplaintPhotoTile(
+                                  title: file.name,
+                                  bytes: file.readAsBytes(),
+                                  busy: vm.busy,
+                                  onRemove: () =>
+                                      setState(() => files.remove(file)),
+                                  onOpen: () => openPhoto(
+                                    context,
+                                    'Pratinjau foto ${index + 1}',
+                                    file.readAsBytes(),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        const SizedBox(height: 8),
+                        if (!vm.busy)
+                          PhotoField(
+                            enabled: photoCount < 3,
+                            onChanged: (file) {
+                              if (photoCount >= 3) {
+                                showMessage(
+                                  context,
+                                  'Lampirkan maksimal 3 foto.',
+                                );
+                                return;
+                              }
+                              setState(() => files.add(file));
+                            },
+                          ),
+                      ],
+                    );
+                  },
+                ),
                 if (editing)
                   TextButton(
                     onPressed: vm.busy

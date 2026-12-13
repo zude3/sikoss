@@ -356,14 +356,30 @@ class PropertyReviewsPage extends StatefulWidget {
 }
 
 class _PropertyReviewsPageState extends State<PropertyReviewsPage> {
+  final search = TextEditingController();
   late final vm = PropertyReviewsViewModel(
     widget.repository,
     widget.property.id,
   )..load();
   @override
   void dispose() {
+    search.dispose();
     vm.dispose();
     super.dispose();
+  }
+
+  Future<void> findReviews() async {
+    if (vm.busy) return;
+    FocusScope.of(context).unfocus();
+    vm.search = search.text.trim();
+    await vm.load();
+  }
+
+  Future<void> clearSearch() async {
+    if (vm.busy) return;
+    search.clear();
+    vm.search = '';
+    await vm.load();
   }
 
   @override
@@ -448,6 +464,33 @@ class _PropertyReviewsPageState extends State<PropertyReviewsPage> {
                 ),
               ),
               const SizedBox(height: 12),
+              TextField(
+                controller: search,
+                textInputAction: TextInputAction.search,
+                maxLength: 100,
+                decoration: InputDecoration(
+                  labelText: 'Cari isi ulasan',
+                  hintText: 'Contoh: wifi atau berisik',
+                  counterText: '',
+                  suffixIcon: IconButton(
+                    tooltip: 'Cari ulasan',
+                    onPressed: vm.busy ? null : findReviews,
+                    icon: const Icon(Icons.search),
+                  ),
+                ),
+                onSubmitted: vm.busy ? null : (_) => findReviews(),
+              ),
+              if (vm.search.isNotEmpty)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: vm.busy ? null : clearSearch,
+                    child: const Text('Hapus pencarian'),
+                  ),
+                ),
+              if (vm.error != null)
+                Text(vm.error!, style: const TextStyle(color: red)),
+              const SizedBox(height: 6),
               Wrap(
                 spacing: 6,
                 children: [
@@ -487,11 +530,18 @@ class _PropertyReviewsPageState extends State<PropertyReviewsPage> {
                       },
               ),
               const SizedBox(height: 10),
-              if (rows.isEmpty)
-                const EmptyMessage(
-                  'Belum ada ulasan',
-                  'Ulasan akan tampil ketika dikirim oleh penyewa.',
-                ),
+              if (rows.isEmpty && vm.error == null)
+                if (vm.search.isNotEmpty || vm.stars != null)
+                  const EmptyMessage(
+                    'Ulasan tidak ditemukan',
+                    'Coba kata kunci atau filter bintang lain.',
+                    icon: Icons.search_off,
+                  )
+                else
+                  const EmptyMessage(
+                    'Belum ada ulasan',
+                    'Ulasan akan tampil ketika dikirim oleh penyewa.',
+                  ),
               for (final review in rows)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 9),

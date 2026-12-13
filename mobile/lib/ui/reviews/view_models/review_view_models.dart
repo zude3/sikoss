@@ -1,11 +1,18 @@
 import 'package:image_picker/image_picker.dart';
 
 import '../../../data/repositories/booking_repository.dart';
+import '../../../data/repositories/catalog_repository.dart';
 import '../../../data/repositories/review_repository.dart';
 import '../../../domain/models/record.dart';
 import '../../core/async_view_model.dart';
 
 typedef ReviewAccount = (List<RecordData> reviews, List<RecordData> eligible);
+
+class ReviewPropertiesViewModel extends AsyncViewModel<List<RecordData>> {
+  ReviewPropertiesViewModel(this.repository);
+  final CatalogRepository repository;
+  Future<bool> load() => run(() => repository.search());
+}
 
 class MyReviewsViewModel extends AsyncViewModel<ReviewAccount> {
   MyReviewsViewModel(this.repository, this.bookings);
@@ -26,8 +33,29 @@ class PropertyReviewsViewModel extends AsyncViewModel<RecordData> {
   final int propertyId;
   int? stars;
   String sort = 'recent';
-  Future<bool> load() =>
-      run(() => repository.property(propertyId, stars: stars, sort: sort));
+  String search = '';
+  Future<bool> load() => run(
+    () => repository.property(
+      propertyId,
+      stars: stars,
+      sort: sort,
+      search: search,
+    ),
+  );
+}
+
+class ReviewComparisonViewModel extends AsyncViewModel<RecordData> {
+  ReviewComparisonViewModel(this.repository);
+  final ReviewRepository repository;
+
+  Future<bool> compare(int first, int second) =>
+      run(() => repository.compare(first, second));
+
+  void clear() {
+    value = null;
+    error = null;
+    notifyListeners();
+  }
 }
 
 class ReviewFormViewModel extends AsyncViewModel<bool> {

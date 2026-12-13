@@ -146,7 +146,7 @@ class _BillingListPageState extends State<BillingListPage> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Expanded(
+                Flexible(
                   child: Text(
                     status == 'paid' ? 'Riwayat pembayaran' : 'Daftar tagihan',
                     style: const TextStyle(

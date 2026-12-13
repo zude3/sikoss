@@ -15,6 +15,7 @@ class PhotoField extends StatelessWidget {
     this.allowWebp = false,
     this.existing = false,
     this.onRemove,
+    this.enabled = true,
   });
   final ValueChanged<XFile> onChanged;
   final XFile? file;
@@ -22,6 +23,7 @@ class PhotoField extends StatelessWidget {
   final bool allowWebp;
   final bool existing;
   final VoidCallback? onRemove;
+  final bool enabled;
 
   Future<void> _pick(BuildContext context, ImageSource source) async {
     try {
@@ -85,7 +87,9 @@ class PhotoField extends StatelessWidget {
           children: [
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: () => _pick(context, ImageSource.camera),
+                onPressed: enabled
+                    ? () => _pick(context, ImageSource.camera)
+                    : null,
                 icon: const Glyph('abd5f', size: 16),
                 label: const Text('Kamera'),
               ),
@@ -93,7 +97,9 @@ class PhotoField extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: OutlinedButton.icon(
-                onPressed: () => _pick(context, ImageSource.gallery),
+                onPressed: enabled
+                    ? () => _pick(context, ImageSource.gallery)
+                    : null,
                 icon: const Glyph('d2985', size: 16),
                 label: const Text('Galeri'),
               ),
