@@ -5,7 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import '../models/notification_push_target.dart';
+import '../models/push_target.dart';
 import 'device_service.dart';
 
 @pragma('vm:entry-point')
@@ -22,7 +22,9 @@ class FirebaseMessagingService {
 
   final FirebaseMessaging _messaging;
   final DeviceService _device;
-  final _openedMessages = StreamController<NotificationPushTarget>.broadcast();
+  final _openedMessages = StreamController<PushTarget>.broadcast();
+  final _catalogBanners =
+      StreamController<({PushTarget target, String title})>.broadcast();
   final _registrationMessages = StreamController<String>.broadcast();
   final _unregistrationMessages = StreamController<String>.broadcast();
   StreamSubscription<RemoteMessage>? _foregroundSubscription;
@@ -32,7 +34,9 @@ class FirebaseMessagingService {
   String? _currentRegistrationToken;
   bool _started = false;
 
-  Stream<NotificationPushTarget> get openedMessages => _openedMessages.stream;
+  Stream<PushTarget> get openedMessages => _openedMessages.stream;
+  Stream<({PushTarget target, String title})> get catalogBanners =>
+      _catalogBanners.stream;
   Stream<String> get registrations => _registrationMessages.stream;
   Stream<String> get unregistrations => _unregistrationMessages.stream;
   String? get currentRegistrationToken => _currentRegistrationToken;
@@ -100,14 +104,26 @@ class FirebaseMessagingService {
     await _tokenRefreshSubscription?.cancel();
     await _unregisteredSubscription?.cancel();
     await _openedMessages.close();
+    await _catalogBanners.close();
     await _registrationMessages.close();
     await _unregistrationMessages.close();
   }
 
   Future<void> _showForeground(RemoteMessage message) async {
-    final target = NotificationPushTarget.fromData(message.data);
-    final notificationId = target?.notificationId;
+    final target = PushTarget.fromData(message.data);
     final title = message.notification?.title;
+    if (PushTarget.moduleFromData(message.data) == PushModule.catalog) {
+      if (target == null) {
+        _reportInvalidMessage(message);
+        return;
+      }
+      _catalogBanners.add((
+        target: target,
+        title: title ?? 'Kamar favorit tersedia',
+      ));
+      return;
+    }
+    final notificationId = target?.notificationId;
     final body = message.notification?.body;
     if (notificationId == null && (title == null || body == null)) {
       _reportInvalidMessage(message);
@@ -128,12 +144,8 @@ class FirebaseMessagingService {
   }
 
   void _emitOpenedMessage(RemoteMessage message) {
-    if (!PushModule.values.any(
-      (module) => module.name == message.data['module'],
-    )) {
-      return;
-    }
-    final target = NotificationPushTarget.fromData(message.data);
+    if (PushTarget.moduleFromData(message.data) == null) return;
+    final target = PushTarget.fromData(message.data);
     if (target == null) {
       _reportInvalidMessage(message);
       return;
@@ -145,7 +157,7 @@ class FirebaseMessagingService {
     FlutterError.reportError(
       FlutterErrorDetails(
         exception: const FormatException(
-          'Payload FCM tidak memiliki tujuan atau ID yang valid.',
+          'Payload FCM tidak memiliki modul atau ID yang valid.',
         ),
         library: 'sikos notifications',
         context: ErrorDescription(

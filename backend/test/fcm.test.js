@@ -76,6 +76,7 @@ test('FCM outbox sends one privacy-safe complaint push and marks it sent', async
   assert.equal(payload.notification.body, 'Ada pembaruan pada komplain Anda.');
   assert.equal(payload.data.complaintId, '7');
   assert.equal(payload.data.notificationId, '10');
+  assert.equal(payload.android.notification.channelId, 'sikos_updates');
   assert.equal(payload.notification.title, 'Komplain diproses');
   assert.equal(database.prepare(`SELECT last_seen_at FROM fcm_devices WHERE id=1`).get().last_seen_at === null, false);
 });

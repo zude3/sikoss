@@ -8,15 +8,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:intl/date_symbol_data_local.dart';
-import 'package:sikos/data/models/notification_push_target.dart';
+import 'package:sikos/data/models/push_target.dart';
 import 'package:sikos/data/services/firebase_messaging_service.dart';
 import 'package:sikos/main.dart';
 
 class TestPush extends Fake implements FirebaseMessagingService {
-  final opened = StreamController<NotificationPushTarget>.broadcast();
+  final opened = StreamController<PushTarget>.broadcast();
 
   @override
-  Stream<NotificationPushTarget> get openedMessages => opened.stream;
+  Stream<PushTarget> get openedMessages => opened.stream;
+  @override
+  Stream<({PushTarget target, String title})> get catalogBanners =>
+      const Stream.empty();
   @override
   Stream<String> get registrations => const Stream.empty();
   @override
@@ -48,11 +51,11 @@ void main() {
         addTearDown(() => messenger.setMockMethodCallHandler(device, null));
         final push = TestPush();
         final requests = <String>[];
-        final target = NotificationPushTarget(
-          module: PushModule.billing,
-          entityId: 17,
-          notificationId: tappedBeforeLogin ? null : 108,
-        );
+        final target = PushTarget.fromData({
+          'module': 'billing',
+          'billId': '17',
+          if (!tappedBeforeLogin) 'notificationId': '108',
+        })!;
         await http.runWithClient(
           () async {
             await tester.pumpWidget(SiKosApp(push: push));

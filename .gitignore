@@ -1,7 +1,6 @@
 .env
 .env.*
 !.env.example
-*.pem
 *.jks
 *.keystore
 node_modules/
