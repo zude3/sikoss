@@ -2,6 +2,12 @@
 
 Aplikasi Android dengan Login, Beranda, pencarian kos, booking, pembayaran, komplain, serta Ulasan & Rating. Backend memakai Express dan TiDB Cloud. Navigasi kelima modul tersedia melalui Beranda; modul ulasan mencakup pengelolaan ulasan dan foto kamera, statistik rating, penelusuran ulasan, deteksi duplikat, dan perbandingan kualitas antarkos.
 
+## Instal APK Android
+
+File [app-release.apk](app-release.apk) tersedia di root repo. Setelah clone, salin file ini ke HP Android, buka, lalu pilih **Instal**. Jika Android meminta izin, pilih **Izinkan dari sumber ini** untuk aplikasi yang membuka APK.
+
+APK demo sudah terhubung ke backend SiKos di Railway. Gunakan internet dan masuk dengan akun penyewa yang sudah terdaftar.
+
 ## Backend
 
 Siapkan Node.js 24.12.0 atau lebih baru, sesuai kebutuhan dependensi Firebase pada lockfile. Buka terminal dari folder ini lalu jalankan:
